@@ -1,0 +1,318 @@
+import "dotenv/config";
+import express from "express";
+import { resolve } from "node:path";
+import type { Game, Recommendation } from "./types";
+
+const app = express();
+const port = Number(process.env.PORT ?? 3001);
+const cheapSharkApi = "https://www.cheapshark.com/api/1.0";
+const platforms = [
+  "PC",
+  "PlayStation 5",
+  "Xbox Series X|S",
+  "Nintendo Switch",
+  "Nintendo Switch 2",
+];
+let storeNames: Map<string, string> | undefined;
+let storeNamesFetchedAt = 0;
+
+function steamImageUrl(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.hostname.endsWith("steamstatic.com")
+      ? url.toString()
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeTitle(value: string) {
+  return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+app.get("/api/cover", async (request, response) => {
+  const title = request.query.title;
+  if (typeof title !== "string" || title.trim().length === 0 || title.length > 100) {
+    response.status(400).json({ error: "Inserisci il titolo del gioco da cercare." });
+    return;
+  }
+
+  try {
+    const searchUrl = new URL("https://store.steampowered.com/api/storesearch/");
+    searchUrl.search = new URLSearchParams({ term: title.trim(), l: "italian", cc: "IT" }).toString();
+    const searchResponse = await fetch(searchUrl, { signal: AbortSignal.timeout(12_000) });
+    if (!searchResponse.ok) throw new Error("Ricerca Steam non disponibile.");
+
+    const searchPayload: unknown = await searchResponse.json();
+    const items = (searchPayload as { items?: unknown }).items;
+    if (!Array.isArray(items)) {
+      response.json({ coverUrl: null });
+      return;
+    }
+
+    const wanted = normalizeTitle(title);
+    const candidate = items.find((value: unknown) => {
+      if (!value || typeof value !== "object") return false;
+      const item = value as Record<string, unknown>;
+      return item.type === "app" && typeof item.name === "string" && normalizeTitle(item.name) === wanted;
+    });
+    if (!candidate || typeof candidate !== "object") {
+      response.json({ coverUrl: null });
+      return;
+    }
+
+    const item = candidate as Record<string, unknown>;
+    const fallbackCover = steamImageUrl(item.tiny_image);
+    if (typeof item.id !== "number" && typeof item.id !== "string") {
+      response.json({ coverUrl: fallbackCover ?? null });
+      return;
+    }
+
+    const detailUrl = new URL("https://store.steampowered.com/api/appdetails");
+    detailUrl.search = new URLSearchParams({ appids: String(item.id), l: "italian", cc: "IT" }).toString();
+    const detailResponse = await fetch(detailUrl, { signal: AbortSignal.timeout(12_000) });
+    if (!detailResponse.ok) {
+      response.json({ coverUrl: fallbackCover ?? null });
+      return;
+    }
+
+    const detailPayload: unknown = await detailResponse.json();
+    const appDetails = (detailPayload as Record<string, unknown>)[String(item.id)];
+    const details = appDetails && typeof appDetails === "object"
+      ? (appDetails as { data?: unknown }).data
+      : undefined;
+    const coverUrl = details && typeof details === "object"
+      ? steamImageUrl((details as Record<string, unknown>).header_image) ?? fallbackCover
+      : fallbackCover;
+    response.json({ coverUrl: coverUrl ?? null });
+  } catch {
+    response.status(502).json({ error: "Non riesco a recuperare la copertina Steam in questo momento." });
+  }
+});
+
+async function getStoreNames() {
+  if (storeNames && Date.now() - storeNamesFetchedAt < 86_400_000) return storeNames;
+
+  const response = await fetch(`${cheapSharkApi}/stores?region=EU`, {
+    headers: { "User-Agent": "NextQuest/0.1.0 (local game recommendations)" },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error("Non è stato possibile recuperare i negozi disponibili.");
+
+  const data: unknown = await response.json();
+  if (!Array.isArray(data)) throw new Error("Risposta negozi non valida.");
+
+  const names = new Map<string, string>();
+  data.forEach((value: unknown) => {
+    if (!value || typeof value !== "object") return;
+    const store = value as Record<string, unknown>;
+    if (typeof store.storeID === "string" && typeof store.storeName === "string") {
+      names.set(store.storeID, store.storeName);
+    }
+  });
+  storeNames = names;
+  storeNamesFetchedAt = Date.now();
+  return names;
+}
+
+app.get("/api/prices", async (request, response) => {
+  const title = request.query.title;
+  if (typeof title !== "string" || title.trim().length === 0 || title.length > 100) {
+    response.status(400).json({ error: "Inserisci il titolo del gioco da cercare." });
+    return;
+  }
+
+  try {
+    const query = new URLSearchParams({
+      title: title.trim(),
+      region: "EU",
+      sortBy: "Price",
+      pageSize: "10",
+    });
+    const [dealsResponse, names] = await Promise.all([
+      fetch(`${cheapSharkApi}/deals?${query}`, {
+        headers: { "User-Agent": "NextQuest/0.1.0 (local game recommendations)" },
+        signal: AbortSignal.timeout(15_000),
+      }),
+      getStoreNames(),
+    ]);
+    if (!dealsResponse.ok) throw new Error("Il servizio prezzi non è disponibile.");
+
+    const deals: unknown = await dealsResponse.json();
+    if (!Array.isArray(deals)) throw new Error("Risposta prezzi non valida.");
+
+    const offers = deals.flatMap((value: unknown) => {
+      if (!value || typeof value !== "object") return [];
+      const deal = value as Record<string, unknown>;
+      const price = Number(deal.salePrice);
+      const regularPrice = Number(deal.normalPrice);
+      if (
+        typeof deal.dealID !== "string" ||
+        typeof deal.storeID !== "string" ||
+        !Number.isFinite(price) ||
+        !Number.isFinite(regularPrice)
+      ) return [];
+
+      return [{
+        store: names.get(deal.storeID) ?? "Negozio digitale",
+        price,
+        regularPrice,
+        dealUrl: `https://www.cheapshark.com/redirect?dealID=${encodeURIComponent(deal.dealID)}`,
+      }];
+    });
+
+    response.json({ offers: offers.slice(0, 5), checkedAt: new Date().toISOString() });
+  } catch {
+    response.status(502).json({ error: "Non riesco a recuperare i prezzi in questo momento. Riprova tra poco." });
+  }
+});
+
+function isGame(value: unknown): value is Game {
+  if (!value || typeof value !== "object") return false;
+  const game = value as Record<string, unknown>;
+  return typeof game.id === "string" &&
+    typeof game.title === "string" && game.title.length > 0 && game.title.length <= 100 &&
+    typeof game.genre === "string" && game.genre.length > 0 && game.genre.length <= 50 &&
+    typeof game.rating === "number" && game.rating >= 1 && game.rating <= 10 &&
+    typeof game.year === "number";
+}
+
+function isGameList(value: unknown): value is Game[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= 100 && value.every(isGame);
+}
+
+function isPlatformList(value: unknown): value is string[] {
+  return Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((platform: unknown) => typeof platform === "string" && platforms.includes(platform));
+}
+
+function isRecommendation(value: unknown, selectedPlatforms: string[]): value is Recommendation {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Record<string, unknown>;
+  return typeof item.title === "string" &&
+    typeof item.genre === "string" &&
+    Array.isArray(item.platforms) &&
+    item.platforms.length > 0 &&
+    item.platforms.every((platform: unknown) => typeof platform === "string" && selectedPlatforms.includes(platform)) &&
+    typeof item.description === "string" &&
+    typeof item.reason === "string" &&
+    typeof item.score === "number" && item.score >= 0 && item.score <= 100;
+}
+
+function isRecommendationList(value: unknown, selectedPlatforms: string[]): value is Recommendation[] {
+  return Array.isArray(value) &&
+    value.length === 3 &&
+    value.every((item: unknown) => isRecommendation(item, selectedPlatforms));
+}
+
+app.use(express.json({ limit: "32kb" }));
+
+app.post("/api/recommendations", async (request, response) => {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    response.status(503).json({ error: "Configura GEMINI_API_KEY nel file .env per attivare i consigli AI." });
+    return;
+  }
+
+  const games: unknown = request.body?.games;
+  const selectedPlatforms: unknown = request.body?.platforms;
+  if (!isGameList(games)) {
+    response.status(400).json({ error: "Aggiungi almeno un gioco valido alla libreria prima di chiedere consigli." });
+    return;
+  }
+
+  if (!isPlatformList(selectedPlatforms)) {
+    response.status(400).json({ error: "Seleziona almeno una piattaforma per ricevere consigli compatibili." });
+    return;
+  }
+
+  const prompt = [
+    "Sei NextQuest, un esperto di videogiochi che crea consigli personalizzati.",
+    "Usa i titoli, generi e voti per inferire i gusti del giocatore.",
+    `Consiglia esattamente 3 videogiochi non presenti nella libreria, giocabili su almeno una delle piattaforme selezionate: ${selectedPlatforms.join(", ")}.`,
+    "Non inventare disponibilità sulle piattaforme. Nel campo platforms inserisci solo piattaforme selezionate su cui il gioco è effettivamente disponibile; se non sei sicuro, non includerla. Rispondi in italiano con descrizioni brevi e motivazioni specifiche basate sui giochi e sui voti.",
+    "Per score usa un intero da 70 a 99 che esprima quanto il gioco è adatto al profilo.",
+    `Libreria completata: ${JSON.stringify(games.map(({ title, genre, rating }) => ({ title, genre, rating })))}`,
+  ].join("\n");
+
+  try {
+    const geminiResponse = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          model: "gemini-4-hydrogen",
+          input: prompt,
+          store: false,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: {
+              type: "object",
+              properties: {
+                recommendations: {
+                  type: "array",
+                  items: {
+                    type: "object",
+                    properties: {
+                      title: { type: "string" },
+                      genre: { type: "string" },
+                      platforms: { type: "array", items: { type: "string" } },
+                      description: { type: "string" },
+                      reason: { type: "string" },
+                      score: { type: "integer" },
+                    },
+                    required: ["title", "genre", "platforms", "description", "reason", "score"],
+                  },
+                },
+              },
+              required: ["recommendations"],
+            },
+          },
+        }),
+        signal: AbortSignal.timeout(45_000),
+      },
+    );
+
+    if (!geminiResponse.ok) {
+      response.status(502).json({ error: "Gemini non è riuscito a generare consigli. Verifica la chiave e la quota disponibile, poi riprova." });
+      return;
+    }
+
+    const payload: unknown = await geminiResponse.json();
+    const text = (payload as {
+      steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+    }).steps
+      ?.filter((step) => step.type === "model_output")
+      .flatMap((step) => step.content ?? [])
+      .find((part) => part.type === "text")
+      ?.text;
+    if (!text) {
+      response.status(502).json({ error: "Gemini ha restituito una risposta vuota. Riprova." });
+      return;
+    }
+
+    const parsed: unknown = JSON.parse(text);
+    const recommendations = (parsed as { recommendations?: unknown }).recommendations;
+    if (!isRecommendationList(recommendations, selectedPlatforms)) {
+      response.status(502).json({ error: "Gemini ha restituito consigli in un formato non valido. Riprova." });
+      return;
+    }
+
+    response.json({ recommendations });
+  } catch {
+    response.status(502).json({ error: "Non è stato possibile contattare Gemini. Controlla la connessione e riprova." });
+  }
+});
+
+app.use(express.static(resolve(process.cwd(), "dist")));
+app.listen(port, () => {
+  console.log(`NextQuest API pronta sulla porta ${port}`);
+});
