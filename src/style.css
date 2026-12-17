@@ -258,6 +258,20 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .form-field input:not([type="range"]), .form-field select { width: 100%; height: 40px; padding: 0 10px; border: 1px solid #29384b; border-radius: 5px; background: #080d13; color: #e8f1fc; font-size: 11px; }
 .form-field input::placeholder { color: #74849a; }
 .form-field input[type="range"] { width: 100%; accent-color: var(--blue); }
+.game-title-field { position: relative; }
+.game-search-wrap { position: relative; }
+.game-search-wrap input { padding-right: 38px; }
+.game-suggestions { position: absolute; z-index: 4; top: calc(100% + 5px); right: 0; left: 0; max-height: 250px; overflow-y: auto; padding: 4px; border: 1px solid #35475d; border-radius: 7px; background: #0c121b; box-shadow: 0 14px 36px #000b; }
+.game-suggestion { width: 100%; min-height: 49px; display: grid; grid-template-columns: 35px minmax(0, 1fr) auto; align-items: center; gap: 9px; padding: 5px 7px; border: 0; border-radius: 4px; background: transparent; color: #d9e3ef; text-align: left; cursor: pointer; }
+.game-suggestion:hover, .game-suggestion:focus-visible { background: #142237; }
+.suggestion-cover { width: 35px; height: 39px; display: grid; place-items: center; overflow: hidden; border-radius: 4px; background: #152238; color: var(--blue-bright); }
+.suggestion-cover img { width: 100%; height: 100%; object-fit: cover; }
+.suggestion-title { overflow: hidden; font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.suggestion-source { color: #73869e; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 7px; letter-spacing: .7px; }
+.catalog-status { min-height: 0; color: #8190a3; font-size: 9px; line-height: 1.4; }
+.genre-autofill { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 15px; padding: 10px 11px; border: 1px solid #28384b; border-radius: 5px; background: #0c131d; }
+.genre-autofill span { color: #8190a3; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; letter-spacing: .7px; }
+.genre-autofill strong { color: #a9d2ff; font-size: 10px; font-weight: 600; text-align: right; }
 .rating-value { margin-left: 5px; color: var(--blue-bright); font-weight: 650; }
 .modal form { margin-top: 17px; }
 .modal-submit { width: 100%; margin-top: 19px; }
@@ -305,7 +319,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .section { margin-top: 45px; }
   .section-heading { align-items: start; }
   .section-heading h2 { font-size: 26px; }
-  .section-actions { align-items: end; flex-direction: column-reverse; gap: 3px; }
+  .section-actions { display: grid; grid-template-columns: max-content max-content; justify-content: end; gap: 4px; }
   .section-actions .primary-button, .section-actions .quiet-button { min-height: 31px; padding: 0 8px; font-size: 9px; }
   .recommendation { grid-template-columns: 78px 25px minmax(0, 1fr) 37px; gap: 8px; padding: 17px 0; }
   .game-cover { width: 78px; height: 98px; }

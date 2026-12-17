@@ -32,6 +32,113 @@ function normalizeTitle(value: string) {
   return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
+function inferSteamGenre(value: unknown) {
+  if (!Array.isArray(value)) return "Altro";
+  const descriptions = value.flatMap((genre: unknown) => {
+    if (!genre || typeof genre !== "object") return [];
+    const description = (genre as Record<string, unknown>).description;
+    return typeof description === "string" ? [description] : [];
+  });
+  const genreRules: Array<[RegExp, string]> = [
+    [/roguelike|roguelite/i, "Roguelike"],
+    [/horror/i, "Horror"],
+    [/role.playing|\brpg\b|\bgdr\b|gioco di ruolo/i, "GDR"],
+    [/strategy|strategia/i, "Strategia"],
+    [/platformer|platform/i, "Platform"],
+    [/racing|corse/i, "Corse"],
+    [/sport/i, "Sport"],
+    [/simulation|simulazione/i, "Simulazione"],
+    [/action|azione/i, "Azione"],
+    [/adventure|avventura/i, "Avventura"],
+    [/indie|casual/i, "Indie"],
+  ];
+  return genreRules.find(([pattern]) => descriptions.some((description) => pattern.test(description)))?.[1]
+    ?? descriptions[0]
+    ?? "Altro";
+}
+
+app.get("/api/games/search", async (request, response) => {
+  const query = request.query.q;
+  if (typeof query !== "string" || query.trim().length < 2 || query.length > 100) {
+    response.status(400).json({ error: "Inserisci almeno due caratteri per cercare un gioco." });
+    return;
+  }
+
+  try {
+    const searchUrl = new URL("https://store.steampowered.com/api/storesearch/");
+    searchUrl.search = new URLSearchParams({ term: query.trim(), l: "italian", cc: "IT" }).toString();
+    const searchResponse = await fetch(searchUrl, { signal: AbortSignal.timeout(12_000) });
+    if (!searchResponse.ok) throw new Error("Ricerca Steam non disponibile.");
+
+    const payload: unknown = await searchResponse.json();
+    const items = (payload as { items?: unknown }).items;
+    const suggestions = Array.isArray(items)
+      ? items.flatMap((value: unknown) => {
+        if (!value || typeof value !== "object") return [];
+        const item = value as Record<string, unknown>;
+        if (
+          item.type !== "app" ||
+          (typeof item.id !== "number" && typeof item.id !== "string") ||
+          typeof item.name !== "string"
+        ) return [];
+        const coverUrl = steamImageUrl(item.tiny_image);
+        return [{
+          appId: String(item.id),
+          title: item.name,
+          ...(coverUrl ? { coverUrl } : {}),
+        }];
+      }).slice(0, 7)
+      : [];
+    response.json({ suggestions });
+  } catch {
+    response.status(502).json({ error: "Non riesco a cercare nel catalogo Steam in questo momento." });
+  }
+});
+
+app.get("/api/games/:appId", async (request, response) => {
+  const { appId } = request.params;
+  if (!/^\d{1,12}$/.test(appId)) {
+    response.status(400).json({ error: "Identificativo gioco non valido." });
+    return;
+  }
+
+  try {
+    const detailUrl = new URL("https://store.steampowered.com/api/appdetails");
+    detailUrl.search = new URLSearchParams({
+      appids: appId,
+      filters: "genres,release_date",
+      l: "italian",
+      cc: "IT",
+    }).toString();
+    const detailResponse = await fetch(detailUrl, { signal: AbortSignal.timeout(12_000) });
+    if (!detailResponse.ok) throw new Error("Dettagli Steam non disponibili.");
+
+    const payload: unknown = await detailResponse.json();
+    const result = (payload as Record<string, unknown>)[appId];
+    if (!result || typeof result !== "object") {
+      response.status(404).json({ error: "Dettagli gioco non trovati." });
+      return;
+    }
+    const appDetails = result as { success?: unknown; data?: unknown };
+    if (appDetails.success !== true || !appDetails.data || typeof appDetails.data !== "object") {
+      response.status(404).json({ error: "Dettagli gioco non trovati." });
+      return;
+    }
+
+    const data = appDetails.data as Record<string, unknown>;
+    const releaseDate = data.release_date && typeof data.release_date === "object"
+      ? (data.release_date as Record<string, unknown>).date
+      : undefined;
+    const yearMatch = typeof releaseDate === "string" ? releaseDate.match(/\b(?:19|20)\d{2}\b/) : null;
+    response.json({
+      genre: inferSteamGenre(data.genres),
+      ...(yearMatch ? { year: Number(yearMatch[0]) } : {}),
+    });
+  } catch {
+    response.status(502).json({ error: "Non riesco a recuperare i dettagli Steam in questo momento." });
+  }
+});
+
 app.get("/api/cover", async (request, response) => {
   const title = request.query.title;
   if (typeof title !== "string" || title.trim().length === 0 || title.length > 100) {
