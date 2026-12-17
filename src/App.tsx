@@ -113,14 +113,28 @@ function readRecommendations() {
     .filter((game) => game.platforms.length > 0);
 }
 
+function displayGenre(genre: string) {
+  const legacyGenres: Record<string, string> = {
+    Altro: "Other",
+    GDR: "RPG",
+    Strategia: "Strategy",
+    Platform: "Platformer",
+    Corse: "Racing",
+    Simulazione: "Simulation",
+    Azione: "Action",
+    Avventura: "Adventure",
+  };
+  return legacyGenres[genre] ?? genre;
+}
+
 function rankFor(score: number) {
-  if (score >= 92) return { label: "Super consigliato", className: "super" };
-  if (score >= 82) return { label: "Consigliato", className: "recommended" };
-  return { label: "Da valutare", className: "consider" };
+  if (score >= 92) return { label: "Highly recommended", className: "super" };
+  if (score >= 82) return { label: "Recommended", className: "recommended" };
+  return { label: "Worth a look", className: "consider" };
 }
 
 function money(value: number) {
-  return new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" }).format(value);
+  return new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(value);
 }
 
 function GameCover({ title, src, className = "game-cover" }: { title: string; src?: string; className?: string }) {
@@ -128,8 +142,8 @@ function GameCover({ title, src, className = "game-cover" }: { title: string; sr
   return (
     <div className={className}>
       {src && !failed
-        ? <img src={src} alt={`Copertina di ${title}`} onError={() => setFailed(true)} />
-        : <div className="cover-fallback" aria-label={`Copertina non disponibile per ${title}`}><span>{title.slice(0, 1)}</span></div>}
+        ? <img src={src} alt={`${title} cover`} onError={() => setFailed(true)} />
+        : <div className="cover-fallback" aria-label={`Cover unavailable for ${title}`}><span>{title.slice(0, 1)}</span></div>}
     </div>
   );
 }
@@ -141,7 +155,7 @@ function supportsPcPrices(game: Recommendation) {
 function priceSearchUrl(game: Recommendation) {
   const query = supportsPcPrices(game)
     ? game.title
-    : `${game.title} ${game.platforms.join(" ")} prezzo`;
+    : `${game.title} ${game.platforms.join(" ")} price`;
   return supportsPcPrices(game)
     ? `https://store.steampowered.com/search/?term=${encodeURIComponent(query)}`
     : `https://www.google.com/search?q=${encodeURIComponent(query)}`;
@@ -205,18 +219,18 @@ function App() {
         const result: unknown = await response.json();
         if (!response.ok) {
           const message = (result as { error?: unknown }).error;
-          throw new Error(typeof message === "string" ? message : "Ricerca giochi non disponibile.");
+          throw new Error(typeof message === "string" ? message : "Game search is unavailable.");
         }
         const suggestions = (result as { suggestions?: unknown }).suggestions;
-        if (!isCatalogGameList(suggestions)) throw new Error("Risposta catalogo non valida.");
+        if (!isCatalogGameList(suggestions)) throw new Error("Invalid catalog response.");
         if (active) {
           catalogCache.current = { query: suggestions.length > 0 ? query : "", suggestions };
           setCatalogSuggestions(suggestions);
           setCatalogMessage(suggestions.length
             ? suggestions[0]?.source === "ai"
-              ? "Non trovato su Steam: verifica i titoli suggeriti dall’AI."
-              : "Seleziona un gioco per aggiungerlo alla libreria."
-            : "Nessun risultato attendibile; puoi aggiungerlo manualmente.");
+              ? "Not found on Steam: check the AI-suggested titles."
+              : "Select a game to add it to your library."
+            : "No reliable results found; you can add the game manually.");
         }
       } catch (requestError) {
         if (!active || (requestError instanceof Error && requestError.name === "AbortError")) return;
@@ -224,7 +238,7 @@ function App() {
         setCatalogSuggestions([]);
         setCatalogMessage(requestError instanceof Error
           ? requestError.message
-          : "La ricerca dei giochi non è disponibile in questo momento.");
+          : "Game search is currently unavailable.");
       } finally {
         if (active) setCatalogLoading(false);
       }
@@ -242,7 +256,7 @@ function App() {
       localStorage.setItem(key, JSON.stringify(value));
       return true;
     } catch {
-      setNotice("Non riesco a salvare i dati in questo browser. Controlla lo spazio disponibile.");
+      setNotice("Could not save data in this browser. Check your available storage.");
       return false;
     }
   }
@@ -259,13 +273,13 @@ function App() {
     const cleanTitle = title.trim();
     if (!cleanTitle) return;
     if (games.some((game) => game.title.toLowerCase() === cleanTitle.toLowerCase())) {
-      setError("Questo gioco è già nella libreria.");
+      setError("This game is already in your library.");
       return;
     }
     const nextGames = [{
       id: `${Date.now()}`,
       title: cleanTitle,
-      genre: selectedCatalogGame?.genre ?? "Altro",
+      genre: selectedCatalogGame?.genre ?? "Other",
       rating,
       year: selectedCatalogGame?.year ?? new Date().getFullYear(),
       ...(selectedCatalogGame?.coverUrl ? { coverUrl: selectedCatalogGame.coverUrl } : {}),
@@ -289,28 +303,28 @@ function App() {
     setCatalogSuggestions([]);
     if (game.source === "ai") {
       setSelectedCatalogGame(game);
-      setCatalogMessage("Titolo trovato con l’aiuto dell’AI.");
+      setCatalogMessage("Title found with AI assistance.");
       return;
     }
 
-    setSelectedCatalogGame({ ...game, genre: "Altro" });
-    setCatalogMessage("Verifico i dettagli del gioco…");
+    setSelectedCatalogGame({ ...game, genre: "Other" });
+    setCatalogMessage("Checking game details…");
     try {
       const response = await fetch(`/api/games/${encodeURIComponent(game.appId ?? "")}`);
       const result: unknown = await response.json();
       if (!response.ok) {
         const message = (result as { error?: unknown }).error;
-        throw new Error(typeof message === "string" ? message : "Genere non disponibile.");
+        throw new Error(typeof message === "string" ? message : "Genre unavailable.");
       }
       const details = result as { genre?: unknown; year?: unknown };
       if (requestId !== catalogRequestId.current) return;
-      const genre = typeof details.genre === "string" ? details.genre : "Altro";
+      const genre = typeof details.genre === "string" ? details.genre : "Other";
       const year = typeof details.year === "number" ? details.year : undefined;
       setSelectedCatalogGame({ ...game, genre, ...(year ? { year } : {}) });
-      setCatalogMessage("Titolo verificato nel catalogo Steam.");
+      setCatalogMessage("Title verified in the Steam catalog.");
     } catch {
       if (requestId !== catalogRequestId.current) return;
-      setCatalogMessage("Dettagli non disponibili; il titolo verrà salvato comunque.");
+      setCatalogMessage("Details unavailable; the title can still be saved.");
     }
   }
 
@@ -340,11 +354,11 @@ function App() {
     const result: unknown = await response.json();
     if (!response.ok) {
       const message = (result as { error?: unknown }).error;
-      throw new Error(typeof message === "string" ? message : "Prezzi non disponibili.");
+      throw new Error(typeof message === "string" ? message : "Prices unavailable.");
     }
     const data = result as { offers?: unknown; checkedAt?: unknown };
     if (!isPriceOfferList(data.offers) || typeof data.checkedAt !== "string") {
-      throw new Error("Risposta prezzi non valida.");
+      throw new Error("Invalid price response.");
     }
     return { offers: data.offers, pricesCheckedAt: data.checkedAt };
   }
@@ -352,7 +366,7 @@ function App() {
   async function getCover(gameTitle: string) {
     const response = await fetch(`/api/cover?title=${encodeURIComponent(gameTitle)}`);
     const result: unknown = await response.json();
-    if (!response.ok) throw new Error("Copertina Steam non disponibile.");
+    if (!response.ok) throw new Error("Steam cover unavailable.");
     const coverUrl = (result as { coverUrl?: unknown }).coverUrl;
     return typeof coverUrl === "string" ? coverUrl : undefined;
   }
@@ -363,7 +377,7 @@ function App() {
       const coverUrl = await coverRequest;
       return {
         offers: [],
-        priceError: "Confronto automatico disponibile per PC.",
+        priceError: "Automatic price comparison is available for PC.",
         ...(coverUrl ? { coverUrl } : {}),
       };
     }
@@ -374,7 +388,7 @@ function App() {
       const coverUrl = await coverRequest;
       return {
         offers: [],
-        priceError: priceError instanceof Error ? priceError.message : "Prezzi non disponibili.",
+        priceError: priceError instanceof Error ? priceError.message : "Prices unavailable.",
         ...(coverUrl ? { coverUrl } : {}),
       };
     }
@@ -398,19 +412,19 @@ function App() {
     const result: unknown = await response.json();
     if (!response.ok) {
       const message = (result as { error?: unknown }).error;
-      throw new Error(typeof message === "string" ? message : "Non è stato possibile generare i consigli.");
+      throw new Error(typeof message === "string" ? message : "Could not generate recommendations.");
     }
 
     const items = (result as { recommendations?: unknown }).recommendations;
     if (!isRecommendationList(items) || items.length !== RECOMMENDATION_BATCH_SIZE) {
-      throw new Error(`L'AI deve restituire esattamente ${RECOMMENDATION_BATCH_SIZE} nuovi consigli. Riprova.`);
+      throw new Error(`AI must return exactly ${RECOMMENDATION_BATCH_SIZE} new recommendations. Please try again.`);
     }
 
     const seenTitles = new Set([...games.map((game) => game.title), ...excludedTitles].map(normalizeSearch));
     for (const item of items) {
       const normalizedTitle = normalizeSearch(item.title);
       if (!normalizedTitle || seenTitles.has(normalizedTitle)) {
-        throw new Error("L'AI ha ripetuto un gioco già presente nella classifica. Riprova.");
+        throw new Error("AI repeated a game already in your library or recommendations. Please try again.");
       }
       seenTitles.add(normalizedTitle);
     }
@@ -420,7 +434,7 @@ function App() {
 
   async function generateRecommendations() {
     if (games.length === 0) {
-      setError("Aggiungi almeno un gioco completato per ricevere consigli.");
+      setError("Add at least one completed game to get recommendations.");
       return;
     }
     if (platforms.length === 0) {
@@ -441,7 +455,7 @@ function App() {
       setRecommendations(withPrices);
       persist("nextquest-recommendations", withPrices);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Errore inatteso durante la richiesta.");
+      setError(requestError instanceof Error ? requestError.message : "Unexpected error during the request.");
     } finally {
       setRefreshingPrices(false);
       setGenerating(false);
@@ -466,7 +480,7 @@ function App() {
       setRecommendations(updated);
       persist("nextquest-recommendations", updated);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Errore inatteso durante la richiesta.");
+      setError(requestError instanceof Error ? requestError.message : "Unexpected error during the request.");
     } finally {
       setRefreshingPrices(false);
       setGenerating(false);
@@ -504,7 +518,7 @@ function App() {
     });
     catalogCache.current = { query: "", suggestions: [] };
     setCatalogSuggestions([]);
-    setCatalogMessage("Assegna un voto per aggiungere il gioco alla cronologia.");
+    setCatalogMessage("Give the game a rating to add it to your history.");
     setRating(8);
     setError("");
     setGameModalOpen(true);
@@ -512,11 +526,11 @@ function App() {
 
   const sortedRecommendations = [...recommendations];
   const filteredGames = games.filter((game) =>
-    `${game.title} ${game.genre}`.toLowerCase().includes(search.toLowerCase()),
+    `${game.title} ${game.genre} ${displayGenre(game.genre)}`.toLowerCase().includes(search.toLowerCase()),
   );
   const orderedGames = [...filteredGames];
   if (historyOrder === "name") {
-    orderedGames.sort((a, b) => a.title.localeCompare(b.title, "it", { sensitivity: "base" }));
+    orderedGames.sort((a, b) => a.title.localeCompare(b.title, "en", { sensitivity: "base" }));
   } else if (historyOrder === "rating") {
     orderedGames.sort((a, b) => b.rating - a.rating);
   }
@@ -528,7 +542,7 @@ function App() {
         <a className="wordmark" href="#" aria-label="NextQuest">nextquest<span>.</span></a>
         <div className="header-actions">
           <button className="quiet-button" onClick={() => { setSelectedPlatforms(platforms); setPlatformModalOpen(true); }}>
-            {platforms.length ? platforms.join(" · ") : "Imposta piattaforme"}
+            {platforms.length ? platforms.join(" · ") : "Choose platforms"}
           </button>
         </div>
       </header>
@@ -536,34 +550,34 @@ function App() {
       <section className="intro">
         <div className="intro-main">
           <p className="eyebrow"><span className="signal-dot" /> PLAYER FILE / 001</p>
-          <h1>La prossima run,<br /><span>scelta bene.</span></h1>
-          <p className="intro-copy">La tua cronologia è la mappa. I voti indicano la rotta. Il prossimo gioco lo trovi qui.</p>
+          <h1>Your next run,<br /><span>picked for you.</span></h1>
+          <p className="intro-copy">Your history is the map. Your ratings point the way. Find your next game here.</p>
         </div>
-        <aside className="intro-aside" aria-label="Come funziona NextQuest">
-          <span className="aside-index">METODO / NQ-01</span>
+        <aside className="intro-aside" aria-label="How NextQuest works">
+          <span className="aside-index">HOW IT WORKS / NQ-01</span>
           <ol>
-            <li><span>01</span> Registra i tuoi giochi</li>
-            <li><span>02</span> Segna cosa ti è piaciuto</li>
-            <li><span>03</span> Scopri la prossima run</li>
+            <li><span>01</span> Log your games</li>
+            <li><span>02</span> Rate what you played</li>
+            <li><span>03</span> Find your next run</li>
           </ol>
           <span className="aside-foot">PLAY HISTORY <b>→</b> NEXT PICK</span>
         </aside>
       </section>
 
-      <section className="stats" aria-label="Riepilogo libreria">
-        <div><strong>{games.length}</strong><span>titoli completati</span></div>
-        <div><strong>{average}<small>/10</small></strong><span>voto medio</span></div>
-        <div><strong>{wishlist.length}</strong><span>in coda</span></div>
-        <span className="local-note"><span className="signal-dot" /> ARCHIVIO LOCALE</span>
+      <section className="stats" aria-label="Library summary">
+        <div><strong>{games.length}</strong><span>games completed</span></div>
+        <div><strong>{average}<small>/10</small></strong><span>average rating</span></div>
+        <div><strong>{wishlist.length}</strong><span>saved for later</span></div>
+        <span className="local-note"><span className="signal-dot" /> LOCAL LIBRARY</span>
       </section>
 
       <section className="section recommendations">
         <div className="section-heading">
           <div>
             <p className="eyebrow">
-              SELEZIONE PERSONALIZZATA / {String(sortedRecommendations.length || RECOMMENDATION_BATCH_SIZE).padStart(2, "0")} DI {MAX_RECOMMENDATIONS} PICKS
+              PERSONALIZED SELECTION / {String(sortedRecommendations.length || RECOMMENDATION_BATCH_SIZE).padStart(2, "0")} OF {MAX_RECOMMENDATIONS} PICKS
             </p>
-            <h2>Prossima run</h2>
+            <h2>Next run</h2>
           </div>
           <div className="section-actions">
             <button className="add-button" onClick={() => {
@@ -575,14 +589,14 @@ function App() {
               setCatalogSuggestions([]);
               setCatalogMessage("");
               setGameModalOpen(true);
-            }}>+ Aggiungi gioco</button>
+            }}>+ Add game</button>
             <button className="primary-button" onClick={generateRecommendations} disabled={generating || refreshingPrices}>
-              {generating ? <><span className="loading-spinner" aria-hidden="true" />AI sta preparando…</> : recommendations.length ? "Nuova classifica" : `Genera ${RECOMMENDATION_BATCH_SIZE} consigli`}
+              {generating ? <><span className="loading-spinner" aria-hidden="true" />AI is working…</> : recommendations.length ? "New recommendations" : `Get ${RECOMMENDATION_BATCH_SIZE} recommendations`}
             </button>
-            {recommendations.length > 0 && <button className="quiet-button" onClick={refreshPrices} disabled={refreshingPrices}>Aggiorna prezzi</button>}
+            {recommendations.length > 0 && <button className="quiet-button" onClick={refreshPrices} disabled={refreshingPrices}>Refresh prices</button>}
           </div>
         </div>
-        <p className="price-disclaimer">Prezzi PC in euro · Steam e negozi digitali · possono cambiare al checkout.</p>
+        <p className="price-disclaimer">PC prices in euros · Steam and digital stores · prices may change at checkout.</p>
         {error && <div className="inline-error" role="status">{error}</div>}
         {sortedRecommendations.length ? (
           <div className="recommendation-list">
@@ -595,7 +609,7 @@ function App() {
                   <div className="recommendation-main">
                     <div className="recommendation-title-row">
                       <div>
-                        <div className="recommendation-meta">{game.genre} <span>·</span> {game.platforms.join(", ")}</div>
+                        <div className="recommendation-meta">{displayGenre(game.genre)} <span>·</span> {game.platforms.join(", ")}</div>
                         <h3>{game.title}</h3>
                       </div>
                       <span className={`rank-badge ${rank.className}`}>{rank.label}</span>
@@ -604,8 +618,8 @@ function App() {
                     <p className="recommendation-reason">{game.reason}</p>
                     <div className="offers">
                       <div className="offers-heading">
-                        <span>PREZZI</span>
-                        {game.pricesCheckedAt && <time dateTime={game.pricesCheckedAt}>aggiornati {new Date(game.pricesCheckedAt).toLocaleDateString("it-IT")}</time>}
+                        <span>PRICES</span>
+                        {game.pricesCheckedAt && <time dateTime={game.pricesCheckedAt}>updated {new Date(game.pricesCheckedAt).toLocaleDateString("en-GB")}</time>}
                       </div>
                       {game.offers?.length ? game.offers.slice(0, 3).map((offer) => (
                         <a className="offer" href={offer.dealUrl} key={`${game.title}-${offer.store}`} target="_blank" rel="noreferrer">
@@ -614,12 +628,12 @@ function App() {
                           <span className="offer-arrow">↗</span>
                         </a>
                       )) : (
-                        <div className="no-offers">{game.priceError || "Nessuna offerta trovata."} <a href={priceSearchUrl(game)} target="_blank" rel="noreferrer">Cerca online ↗</a></div>
+                        <div className="no-offers">{game.priceError || "No offers found."} <a href={priceSearchUrl(game)} target="_blank" rel="noreferrer">Search online ↗</a></div>
                       )}
                     </div>
                     <div className="recommendation-actions">
                       <button className={`wishlist-button ${wishlist.includes(game.title) ? "saved" : ""}`} onClick={() => toggleWishlist(game.title)}>
-                        {wishlist.includes(game.title) ? "✓ Nella lista da provare" : "+ Salva per dopo"}
+                        {wishlist.includes(game.title) ? "✓ Saved for later" : "+ Save for later"}
                       </button>
                       <button
                         className="played-button"
@@ -627,8 +641,8 @@ function App() {
                         disabled={games.some((played) => played.title.toLowerCase() === game.title.toLowerCase())}
                       >
                         {games.some((played) => played.title.toLowerCase() === game.title.toLowerCase())
-                          ? "✓ In cronologia"
-                          : "Già giocato"}
+                          ? "✓ In history"
+                          : "Already played"}
                       </button>
                     </div>
                   </div>
@@ -644,7 +658,7 @@ function App() {
             aria-live={generating ? "polite" : undefined}
           >
             {generating && <span className="loading-spinner" aria-hidden="true" />}
-            {generating ? "AI sta preparando la tua classifica…" : "Aggiungi qualche gioco completato e genera la tua classifica."}
+            {generating ? "AI is preparing your recommendations…" : "Add a few completed games and get your recommendations."}
           </div>
         )}
         {sortedRecommendations.length > 0 && sortedRecommendations.length + RECOMMENDATION_BATCH_SIZE <= MAX_RECOMMENDATIONS && (
@@ -655,8 +669,8 @@ function App() {
               disabled={generating || refreshingPrices}
             >
               {generating
-                ? <><span className="loading-spinner" aria-hidden="true" />AI sta cercando altri {RECOMMENDATION_BATCH_SIZE}…</>
-                : `Consiglia altri ${RECOMMENDATION_BATCH_SIZE}`}
+                ? <><span className="loading-spinner" aria-hidden="true" />AI is finding {RECOMMENDATION_BATCH_SIZE} more…</>
+                : `Get ${RECOMMENDATION_BATCH_SIZE} more`}
             </button>
           </div>
         )}
@@ -664,58 +678,58 @@ function App() {
 
       <section className="section library">
         <div className="section-heading">
-          <div>          <p className="eyebrow">PLAYER FILE / LIBRARY</p><h2>La tua cronologia</h2></div>
+          <div><p className="eyebrow">PLAYER FILE / LIBRARY</p><h2>Your history</h2></div>
           <div className="library-controls">
-            <label className="search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cerca" aria-label="Cerca nei tuoi giochi" /></label>
+            <label className="search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search" aria-label="Search your games" /></label>
             <select
               className="history-sort"
-              aria-label="Ordina cronologia"
+              aria-label="Sort history"
               value={historyOrder}
               onChange={(event) => {
                 const order = event.currentTarget.value;
                 if (order === "added" || order === "name" || order === "rating") setHistoryOrder(order);
               }}
             >
-              <option value="added">Ordine di aggiunta</option>
-              <option value="name">Nome A–Z</option>
-              <option value="rating">Valutazione più alta</option>
+              <option value="added">Recently added</option>
+              <option value="name">Name A–Z</option>
+              <option value="rating">Highest rated</option>
             </select>
           </div>
         </div>
         {orderedGames.length ? (
-          <div className="game-list" role="region" aria-label="Cronologia giochi" tabIndex={0}>
+          <div className="game-list" role="region" aria-label="Game history" tabIndex={0}>
             {orderedGames.map((game) => (
               <article className="library-game" key={game.id}>
                 <GameCover title={game.title} src={game.coverUrl} className="history-cover" />
-                <div className="library-title"><strong>{game.title}</strong><span>{game.genre}</span></div>
+                <div className="library-title"><strong>{game.title}</strong><span>{displayGenre(game.genre)}</span></div>
                 <span className="library-score">★ {game.rating}/10</span>
-                <button className="remove-button" onClick={() => removeGame(game.id)} aria-label={`Rimuovi ${game.title}`}>×</button>
+                <button className="remove-button" onClick={() => removeGame(game.id)} aria-label={`Remove ${game.title}`}>×</button>
               </article>
             ))}
           </div>
-        ) : <div className="empty-library">{games.length ? "Nessun gioco trovato." : "La libreria è vuota: aggiungi un gioco che hai finito."}</div>}
+        ) : <div className="empty-library">{games.length ? "No games found." : "Your library is empty: add a game you've finished."}</div>}
       </section>
 
       {wishlist.length > 0 && (
         <section className="section wishlist">
-          <div className="section-heading"><div><p className="eyebrow">I TUOI PROSSIMI GIOCHI</p><h2>Da provare</h2></div></div>
+          <div className="section-heading"><div><p className="eyebrow">YOUR NEXT GAMES</p><h2>To play</h2></div></div>
           <div className="wishlist-list">
             {wishlist.map((gameTitle) => <button key={gameTitle} onClick={() => toggleWishlist(gameTitle)}>{gameTitle}<span>×</span></button>)}
           </div>
         </section>
       )}
 
-      <footer className="footer">NextQuest · i tuoi dati restano su questo dispositivo.</footer>
+      <footer className="footer">NextQuest · your data stays on this device.</footer>
 
       {gameModalOpen && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setGameModalOpen(false); }}>
           <section className="modal" role="dialog" aria-modal="true" aria-labelledby="game-modal-title">
-            <button className="modal-close" onClick={() => setGameModalOpen(false)} aria-label="Chiudi">×</button>
-            <p className="eyebrow">NUOVO GIOCO</p>
-            <h2 id="game-modal-title">Cosa hai finito?</h2>
+            <button className="modal-close" onClick={() => setGameModalOpen(false)} aria-label="Close">×</button>
+            <p className="eyebrow">NEW GAME</p>
+            <h2 id="game-modal-title">What have you finished?</h2>
             <form onSubmit={addGame}>
               <div className="form-field game-title-field">
-                <label htmlFor="game-title">Titolo</label>
+                <label htmlFor="game-title">Title</label>
                 <div className="game-search-wrap">
                   <input
                     id="game-title"
@@ -723,7 +737,7 @@ function App() {
                     autoComplete="off"
                     value={title}
                     onChange={(event) => changeTitle(event.target.value)}
-                    placeholder="Cerca un gioco, es. Hades"
+                    placeholder="Search for a game, e.g. Hades"
                     required
                     maxLength={100}
                     role="combobox"
@@ -732,7 +746,7 @@ function App() {
                     aria-controls="game-suggestions"
                   />
                   {catalogSuggestions.length > 0 && (
-                    <div className="game-suggestions" id="game-suggestions" role="listbox" aria-label="Giochi trovati nei cataloghi">
+                    <div className="game-suggestions" id="game-suggestions" role="listbox" aria-label="Games found in catalogs">
                       {catalogSuggestions.map((game) => (
                         <button className="game-suggestion" type="button" role="option" key={`${game.source}-${game.appId ?? game.title}`} onClick={() => selectCatalogGame(game)}>
                           <span className="suggestion-cover">
@@ -746,12 +760,12 @@ function App() {
                   )}
                 </div>
                 <span className="catalog-status" aria-live="polite">
-                  {catalogLoading ? "Ricerca nel catalogo Steam…" : catalogMessage}
+                  {catalogLoading ? "Searching the Steam catalog…" : catalogMessage}
                 </span>
               </div>
-              <label className="form-field">Voto <span className="rating-value">{rating}/10</span><input type="range" min="1" max="10" value={rating} onChange={(event) => setRating(Number(event.target.value))} /></label>
+              <label className="form-field">Rating <span className="rating-value">{rating}/10</span><input type="range" min="1" max="10" value={rating} onChange={(event) => setRating(Number(event.target.value))} /></label>
               {error && <p className="inline-error">{error}</p>}
-              <button className="primary-button modal-submit" type="submit">Salva gioco</button>
+              <button className="primary-button modal-submit" type="submit">Save game</button>
             </form>
           </section>
         </div>
@@ -760,10 +774,10 @@ function App() {
       {platformModalOpen && (
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && platforms.length > 0) setPlatformModalOpen(false); }}>
           <section className="modal" role="dialog" aria-modal="true" aria-labelledby="platform-modal-title">
-            {platforms.length > 0 && <button className="modal-close" onClick={() => setPlatformModalOpen(false)} aria-label="Chiudi">×</button>}
-            <p className="eyebrow">PREFERENZE</p>
-            <h2 id="platform-modal-title">Dove giochi?</h2>
-            <p className="modal-copy">Scegli le piattaforme per filtrare i suggerimenti.</p>
+            {platforms.length > 0 && <button className="modal-close" onClick={() => setPlatformModalOpen(false)} aria-label="Close">×</button>}
+            <p className="eyebrow">PREFERENCES</p>
+            <h2 id="platform-modal-title">Where do you play?</h2>
+            <p className="modal-copy">Choose your platforms to filter recommendations.</p>
             <div className="platform-options">
               {platformOptions.map((platform) => (
                 <label className={`platform-option ${selectedPlatforms.includes(platform) ? "selected" : ""}`} key={platform}>
@@ -775,7 +789,7 @@ function App() {
                 </label>
               ))}
             </div>
-            <button className="primary-button modal-submit" onClick={savePlatforms} disabled={selectedPlatforms.length === 0}>Salva piattaforme</button>
+            <button className="primary-button modal-submit" onClick={savePlatforms} disabled={selectedPlatforms.length === 0}>Save platforms</button>
           </section>
         </div>
       )}

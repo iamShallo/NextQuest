@@ -49,10 +49,10 @@ project. If requests fail, check model access, your key and quota.
 
 1. Pick your platforms and add a game you've finished.
 2. Give it a score. Add more games to give the recommendations more context.
-3. Hit **Genera 5 consigli** for your first five picks.
-4. Want more? Use **Consiglia altri 5** below the list.
+3. Hit **Get 5 recommendations** for your first five picks.
+4. Want more? Use **Get 5 more** below the list.
 
-The ranking is saved automatically on this device. **Nuova classifica**
+The ranking is saved automatically on this device. **New recommendations**
 replaces it with a fresh set; adding more picks keeps the existing ones.
 
 Title search checks Steam first and can use Gemini when Steam has no match.
@@ -60,6 +60,9 @@ AI matches should be checked before adding them. Covers come from Steam when
 available. PC offers come from Steam and other digital stores via CheapShark;
 prices can change, so check the final price before buying. Console games have
 an online search link instead.
+
+Recommendations saved before the switch to English keep their original text.
+Generate new recommendations to get descriptions in English.
 
 ## Data and hosting
 
