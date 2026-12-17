@@ -1,75 +1,83 @@
 # NextQuest
 
-Your gaming history can do more than collect dust. NextQuest keeps track of the
-games you have finished, learns from your ratings, and builds a short list of
-games that could be a good fit for what you play.
+**Finished a great game and don't know what to play next?**
 
-## Get started
+Keep a record of what you've played, give each game a score, and let NextQuest
+suggest something new based on your tastes and platforms.
 
-You will need Node.js 22 or later. From the project folder, install the
-dependencies:
+## What you can do
+
+- Build a library of completed games, complete with ratings and covers.
+- Search your history or sort it by name, rating, or date added.
+- Get five AI recommendations at a time, up to 15 in total.
+- Check PC offers, save games for later, or mark a recommendation as played.
+
+Your library and recommendations stay in your browser between visits. No
+account needed.
+
+## Run it locally
+
+You'll need **Node.js 22 or later** and a Gemini API key.
 
 ```bash
+git clone https://github.com/iamShallo/NextQuest.git
+cd NextQuest
 npm install
-```
-
-Create a local environment file if you do not already have one:
-
-```bash
 cp .env.example .env
 ```
 
-Add your Gemini API key to `.env`:
+Open `.env` and add your key:
 
 ```env
 GEMINI_API_KEY=your_api_key
 ```
 
-Keep this key in `.env`; do not add it to the frontend or commit the file.
-Then start NextQuest:
+Then start the app:
 
 ```bash
 npm run dev
 ```
 
-Open [http://localhost:5173](http://localhost:5173). To stop the app, press
-`Ctrl+C` in the terminal.
+Visit [localhost:5173](http://localhost:5173). Press `Ctrl+C` in the terminal
+when you're done.
 
-## Your next pick
+Keep `.env` private and never commit your API key. The server currently uses
+`gemini-4-hydrogen`; the configured model must be available to your Gemini
+project. If requests fail, check model access, your key and quota.
 
-1. Choose the platforms you play on.
-2. Search for a finished game by title. NextQuest checks Steam first and uses
-   Gemini to find likely matches when Steam has no result; review AI matches
-   before adding them. Steam cover thumbnails are saved with the game when
-   available.
-3. Rate the game you have finished.
-4. Select **Generate 5 recommendations** to get the first ranked batch.
-5. Select **Recommend 5 more** below the list to add another batch, up to 15
-   recommendations total.
-6. Save promising picks for later and check the available PC offers.
+## How it works
 
-Recommendations are grouped into **Super consigliato**, **Consigliato**, and
-**Da valutare** tiers. Covers are looked up through the Steam Store. PC price
-offers come from Steam and other digital stores via CheapShark; prices can
-change, so check the final amount before buying. For console games, use the
-online search link.
+1. Pick your platforms and add a game you've finished.
+2. Give it a score. Add more games to give the recommendations more context.
+3. Hit **Genera 5 consigli** for your first five picks.
+4. Want more? Use **Consiglia altri 5** below the list.
 
-## Your data and privacy
+The ranking is saved automatically on this device. **Nuova classifica**
+replaces it with a fresh set; adding more picks keeps the existing ones.
 
-Your library, ratings, platform choices, saved games, and recommendation
-ranking are stored in your browser on this device. New batches are appended to
-the saved ranking, which remains available when you reopen the site. Data is
-not synced to other devices.
-The Gemini key stays on the local server rather than in browser code.
+Title search checks Steam first and can use Gemini when Steam has no match.
+AI matches should be checked before adding them. Covers come from Steam when
+available. PC offers come from Steam and other digital stores via CheapShark;
+prices can change, so check the final price before buying. Console games have
+an online search link instead.
 
-The app needs its Node server for Gemini and store lookups, so GitHub Pages by
-itself cannot host the complete application.
+## Data and hosting
 
-## Production build
+Your library, platform choices, saved games, and recommendations are stored in
+this browser, not synced across devices. Clearing browser data can remove them.
+Recommendations send your game titles, genres, ratings and selected platforms
+to Gemini. Title searches and price or cover lookups also contact external
+services. The API key stays on the server.
 
-To create and run a production build:
+NextQuest needs its Node server for AI and store lookups. A static host such as
+GitHub Pages alone cannot run the complete app.
+
+## Production
 
 ```bash
 npm run build
 npm start
 ```
+
+The server serves the built app at [localhost:3001](http://localhost:3001) by
+default.
