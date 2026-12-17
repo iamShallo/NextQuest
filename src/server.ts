@@ -1,11 +1,13 @@
 import "dotenv/config";
 import express from "express";
 import { resolve } from "node:path";
+import { MAX_RECOMMENDATIONS, MIN_RECOMMENDATIONS } from "./types";
 import type { Game, Recommendation } from "./types";
 
 const app = express();
 const port = Number(process.env.PORT ?? 3001);
 const cheapSharkApi = "https://www.cheapshark.com/api/1.0";
+const geminiModel = "gemini-4-hydrogen";
 const platforms = [
   "PC",
   "PlayStation 5",
@@ -77,6 +79,14 @@ function interactionText(payload: unknown) {
     ?.text;
 }
 
+function geminiRequestError(status: number) {
+  if (status === 400) return "Gemini ha rifiutato il modello o il formato della richiesta (HTTP 400).";
+  if (status === 401 || status === 403) return "Chiave Gemini non valida o senza autorizzazione. Controlla GEMINI_API_KEY.";
+  if (status === 404) return "Modello Gemini non trovato (HTTP 404).";
+  if (status === 429) return "Quota Gemini esaurita o limite di richieste raggiunto.";
+  return `Gemini non è disponibile in questo momento (HTTP ${status}).`;
+}
+
 function cacheGameSearch(query: string, suggestions: GameCatalogSuggestion[]) {
   if (gameSearchCache.size >= 100 && !gameSearchCache.has(query)) {
     const oldestQuery = gameSearchCache.keys().next().value;
@@ -100,7 +110,7 @@ async function searchAiGameTitles(query: string, apiKey: string): Promise<GameCa
       "x-goog-api-key": apiKey,
     },
     body: JSON.stringify({
-      model: "gemini-4-hydrogen",
+      model: geminiModel,
       input: prompt,
       store: false,
       response_format: {
@@ -129,7 +139,7 @@ async function searchAiGameTitles(query: string, apiKey: string): Promise<GameCa
     }),
     signal: AbortSignal.timeout(20_000),
   });
-  if (!aiResponse.ok) throw new Error("Gemini non è riuscito a cercare giochi.");
+  if (!aiResponse.ok) throw new Error(geminiRequestError(aiResponse.status));
 
   const text = interactionText(await aiResponse.json());
   if (!text) throw new Error("Gemini ha restituito una risposta vuota.");
@@ -181,12 +191,29 @@ app.get("/api/games/search", async (request, response) => {
   }
   if (cached) gameSearchCache.delete(normalizedQuery);
 
+  const cachedPrefix = [...gameSearchCache.entries()]
+    .filter(([key, result]) => normalizedQuery.startsWith(key) && result.expiresAt > Date.now() && result.suggestions.length > 0)
+    .sort(([a], [b]) => b.length - a.length)
+    .find(([, result]) => result.suggestions.some((game) => {
+      const titleKey = normalizeTitle(game.title) || game.title.toLowerCase();
+      return titleKey.includes(normalizedQuery);
+    }));
+  if (cachedPrefix) {
+    const suggestions = cachedPrefix[1].suggestions.filter((game) => {
+      const titleKey = normalizeTitle(game.title) || game.title.toLowerCase();
+      return titleKey.includes(normalizedQuery);
+    });
+    cacheGameSearch(normalizedQuery, suggestions);
+    response.json({ suggestions });
+    return;
+  }
+
   let steamSuggestions: GameCatalogSuggestion[] = [];
   let steamUnavailable = false;
   try {
     const searchUrl = new URL("https://store.steampowered.com/api/storesearch/");
     searchUrl.search = new URLSearchParams({ term: query.trim(), l: "italian", cc: "IT" }).toString();
-    const searchResponse = await fetch(searchUrl, { signal: AbortSignal.timeout(12_000) });
+    const searchResponse = await fetch(searchUrl, { signal: AbortSignal.timeout(4_000) });
     if (!searchResponse.ok) throw new Error("Ricerca Steam non disponibile.");
 
     const payload: unknown = await searchResponse.json();
@@ -233,8 +260,9 @@ app.get("/api/games/search", async (request, response) => {
     const suggestions = await searchAiGameTitles(query.trim(), apiKey);
     cacheGameSearch(normalizedQuery, suggestions);
     response.json({ suggestions });
-  } catch {
-    response.status(502).json({ error: "Steam non ha trovato il gioco e Gemini non è riuscito a cercarlo. Riprova tra poco." });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "Errore inatteso.";
+    response.status(502).json({ error: `Steam non ha trovato il gioco. ${detail}` });
   }
 });
 
@@ -454,7 +482,8 @@ function isRecommendation(value: unknown, selectedPlatforms: string[]): value is
 
 function isRecommendationList(value: unknown, selectedPlatforms: string[]): value is Recommendation[] {
   return Array.isArray(value) &&
-    value.length === 3 &&
+    value.length >= MIN_RECOMMENDATIONS &&
+    value.length <= MAX_RECOMMENDATIONS &&
     value.every((item: unknown) => isRecommendation(item, selectedPlatforms));
 }
 
@@ -482,7 +511,7 @@ app.post("/api/recommendations", async (request, response) => {
   const prompt = [
     "Sei NextQuest, un esperto di videogiochi che crea consigli personalizzati.",
     "Usa i titoli, generi e voti per inferire i gusti del giocatore.",
-    `Consiglia esattamente 3 videogiochi non presenti nella libreria, giocabili su almeno una delle piattaforme selezionate: ${selectedPlatforms.join(", ")}.`,
+    `Consiglia da ${MIN_RECOMMENDATIONS} a ${MAX_RECOMMENDATIONS} videogiochi non presenti nella libreria, giocabili su almeno una delle piattaforme selezionate: ${selectedPlatforms.join(", ")}. Cerca di arrivare a ${MAX_RECOMMENDATIONS} mantenendo alta la pertinenza.`,
     "Non inventare disponibilità sulle piattaforme. Nel campo platforms inserisci solo piattaforme selezionate su cui il gioco è effettivamente disponibile; se non sei sicuro, non includerla. Rispondi in italiano con descrizioni brevi e motivazioni specifiche basate sui giochi e sui voti.",
     "Per score usa un intero da 70 a 99 che esprima quanto il gioco è adatto al profilo.",
     `Libreria completata: ${JSON.stringify(games.map(({ title, genre, rating }) => ({ title, genre, rating })))}`,
@@ -498,7 +527,7 @@ app.post("/api/recommendations", async (request, response) => {
           "x-goog-api-key": apiKey,
         },
         body: JSON.stringify({
-          model: "gemini-4-hydrogen",
+          model: geminiModel,
           input: prompt,
           store: false,
           response_format: {
@@ -532,7 +561,7 @@ app.post("/api/recommendations", async (request, response) => {
     );
 
     if (!geminiResponse.ok) {
-      response.status(502).json({ error: "Gemini non è riuscito a generare consigli. Verifica la chiave e la quota disponibile, poi riprova." });
+      response.status(502).json({ error: geminiRequestError(geminiResponse.status) });
       return;
     }
 

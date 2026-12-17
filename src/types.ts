@@ -1,9 +1,13 @@
+export const MIN_RECOMMENDATIONS = 10;
+export const MAX_RECOMMENDATIONS = 15;
+
 export type Game = {
   id: string;
   title: string;
   genre: string;
   rating: number;
   year: number;
+  coverUrl?: string;
 };
 
 export type Recommendation = {

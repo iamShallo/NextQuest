@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { MAX_RECOMMENDATIONS, MIN_RECOMMENDATIONS } from "./types";
 import type { Game, PriceOffer, Recommendation } from "./types";
 
 const platformOptions = ["PC", "PlayStation 5", "Xbox Series X|S", "Nintendo Switch", "Nintendo Switch 2"];
+
+function normalizeSearch(value: string) {
+  return value.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+}
 
 type CatalogGame = {
   appId?: string;
@@ -56,7 +61,8 @@ function isGame(value: unknown): value is Game {
     typeof game.title === "string" &&
     typeof game.genre === "string" &&
     typeof game.rating === "number" &&
-    typeof game.year === "number";
+    typeof game.year === "number" &&
+    (game.coverUrl === undefined || typeof game.coverUrl === "string");
 }
 
 function isGameList(value: unknown): value is Game[] {
@@ -98,7 +104,9 @@ function isRecommendationList(value: unknown): value is Recommendation[] {
 }
 
 function readRecommendations() {
-  return readLocal("nextquest-recommendations", [], isRecommendationList)
+  const saved = readLocal("nextquest-recommendations", [], isRecommendationList);
+  if (saved.length < MIN_RECOMMENDATIONS || saved.length > MAX_RECOMMENDATIONS) return [];
+  return saved
     .map((game) => ({ ...game, platforms: game.platforms.filter((platform) => platformOptions.includes(platform)) }))
     .filter((game) => game.platforms.length > 0);
 }
@@ -113,10 +121,10 @@ function money(value: number) {
   return new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" }).format(value);
 }
 
-function GameCover({ title, src }: { title: string; src?: string }) {
+function GameCover({ title, src, className = "game-cover" }: { title: string; src?: string; className?: string }) {
   const [failed, setFailed] = useState(false);
   return (
-    <div className="game-cover">
+    <div className={className}>
       {src && !failed
         ? <img src={src} alt={`Copertina di ${title}`} onError={() => setFailed(true)} />
         : <div className="cover-fallback" aria-label={`Copertina non disponibile per ${title}`}><span>{title.slice(0, 1)}</span></div>}
@@ -156,6 +164,7 @@ function App() {
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogMessage, setCatalogMessage] = useState("");
   const catalogRequestId = useRef(0);
+  const catalogCache = useRef<{ query: string; suggestions: CatalogGame[] }>({ query: "", suggestions: [] });
   const [rating, setRating] = useState(8);
   const [generating, setGenerating] = useState(false);
   const [refreshingPrices, setRefreshingPrices] = useState(false);
@@ -165,7 +174,21 @@ function App() {
   useEffect(() => {
     const query = title.trim();
     if (!gameModalOpen || query.length < 3 || selectedCatalogGame?.title === query) {
-      setCatalogSuggestions([]);
+      if (catalogCache.current.suggestions.length > 0) {
+        catalogCache.current = { query: "", suggestions: [] };
+        setCatalogSuggestions([]);
+      }
+      setCatalogLoading(false);
+      return;
+    }
+
+    const queryKey = normalizeSearch(query);
+    const cachedQueryKey = normalizeSearch(catalogCache.current.query);
+    const cachedSuggestions = catalogCache.current.suggestions;
+    const hasReusableSuggestions = cachedSuggestions.length > 0 &&
+      cachedQueryKey.length >= 3 &&
+      queryKey.startsWith(cachedQueryKey);
+    if (hasReusableSuggestions) {
       setCatalogLoading(false);
       return;
     }
@@ -184,6 +207,7 @@ function App() {
         const suggestions = (result as { suggestions?: unknown }).suggestions;
         if (!isCatalogGameList(suggestions)) throw new Error("Risposta catalogo non valida.");
         if (active) {
+          catalogCache.current = { query: suggestions.length > 0 ? query : "", suggestions };
           setCatalogSuggestions(suggestions);
           setCatalogMessage(suggestions.length
             ? suggestions[0]?.source === "ai"
@@ -193,6 +217,7 @@ function App() {
         }
       } catch (requestError) {
         if (!active || (requestError instanceof Error && requestError.name === "AbortError")) return;
+        catalogCache.current = { query: "", suggestions: [] };
         setCatalogSuggestions([]);
         setCatalogMessage(requestError instanceof Error
           ? requestError.message
@@ -200,14 +225,14 @@ function App() {
       } finally {
         if (active) setCatalogLoading(false);
       }
-    }, 450);
+    }, 250);
 
     return () => {
       active = false;
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [gameModalOpen, selectedCatalogGame, title]);
+  }, [gameModalOpen, selectedCatalogGame?.title, title]);
 
   function persist<T>(key: string, value: T) {
     try {
@@ -240,11 +265,13 @@ function App() {
       genre: selectedCatalogGame?.genre ?? "Altro",
       rating,
       year: selectedCatalogGame?.year ?? new Date().getFullYear(),
+      ...(selectedCatalogGame?.coverUrl ? { coverUrl: selectedCatalogGame.coverUrl } : {}),
     }, ...games];
     if (!persist("nextquest-games", nextGames)) return;
     setGames(nextGames);
     setTitle("");
     setSelectedCatalogGame(null);
+    catalogCache.current = { query: "", suggestions: [] };
     setCatalogSuggestions([]);
     setCatalogMessage("");
     setRating(8);
@@ -255,6 +282,7 @@ function App() {
   async function selectCatalogGame(game: CatalogGame) {
     const requestId = ++catalogRequestId.current;
     setTitle(game.title);
+    catalogCache.current = { query: "", suggestions: [] };
     setCatalogSuggestions([]);
     if (game.source === "ai") {
       setSelectedCatalogGame(game);
@@ -285,9 +313,16 @@ function App() {
 
   function changeTitle(value: string) {
     catalogRequestId.current += 1;
+    const nextQuery = normalizeSearch(value.trim());
+    const previousQuery = normalizeSearch(catalogCache.current.query);
+    const canNarrowSuggestions = previousQuery.length >= 3 && nextQuery.startsWith(previousQuery);
+    const matchingSuggestions = canNarrowSuggestions
+      ? catalogCache.current.suggestions.filter((game) => normalizeSearch(game.title).includes(nextQuery))
+      : [];
     setTitle(value);
     setSelectedCatalogGame(null);
-    setCatalogSuggestions([]);
+    catalogCache.current = { query: matchingSuggestions.length > 0 ? value.trim() : "", suggestions: matchingSuggestions };
+    setCatalogSuggestions(matchingSuggestions);
     setCatalogMessage("");
   }
 
@@ -342,6 +377,15 @@ function App() {
     }
   }
 
+  async function getPriceResults(gamesToUpdate: Recommendation[]) {
+    const results: Awaited<ReturnType<typeof getPriceResult>>[] = [];
+    for (let index = 0; index < gamesToUpdate.length; index += 3) {
+      const batch = await Promise.all(gamesToUpdate.slice(index, index + 3).map(getPriceResult));
+      results.push(...batch);
+    }
+    return results;
+  }
+
   async function generateRecommendations() {
     if (games.length === 0) {
       setError("Aggiungi almeno un gioco completato per ricevere consigli.");
@@ -367,14 +411,18 @@ function App() {
         throw new Error(typeof message === "string" ? message : "Non è stato possibile generare i consigli.");
       }
       const items = (result as { recommendations?: unknown }).recommendations;
-      if (!isRecommendationList(items) || items.length !== 3) {
-        throw new Error("Gemini ha restituito una risposta non valida. Riprova.");
+      if (
+        !isRecommendationList(items) ||
+        items.length < MIN_RECOMMENDATIONS ||
+        items.length > MAX_RECOMMENDATIONS
+      ) {
+        throw new Error(`Gemini deve restituire da ${MIN_RECOMMENDATIONS} a ${MAX_RECOMMENDATIONS} consigli. Riprova.`);
       }
       const sorted = [...items].sort((a, b) => b.score - a.score);
       setRecommendations(sorted);
       persist("nextquest-recommendations", sorted);
       setRefreshingPrices(true);
-      const priceResults = await Promise.all(sorted.map(getPriceResult));
+      const priceResults = await getPriceResults(sorted);
       const withPrices = sorted.map((game, index) => ({ ...game, ...priceResults[index] }));
       setRecommendations(withPrices);
       persist("nextquest-recommendations", withPrices);
@@ -390,7 +438,7 @@ function App() {
     if (recommendations.length === 0) return;
     setRefreshingPrices(true);
     setError("");
-    const priceResults = await Promise.all(recommendations.map(getPriceResult));
+    const priceResults = await getPriceResults(recommendations);
     const updated = recommendations.map((game, index) => ({ ...game, ...priceResults[index] }));
     setRecommendations(updated);
     persist("nextquest-recommendations", updated);
@@ -403,6 +451,24 @@ function App() {
       : [...wishlist, gameTitle];
     if (!persist("nextquest-wishlist", nextWishlist)) return;
     setWishlist(nextWishlist);
+  }
+
+  function addRecommendationToHistory(game: Recommendation) {
+    if (games.some((played) => played.title.toLowerCase() === game.title.toLowerCase())) return;
+    catalogRequestId.current += 1;
+    setTitle(game.title);
+    setSelectedCatalogGame({
+      title: game.title,
+      genre: game.genre,
+      coverUrl: game.coverUrl,
+      source: "ai",
+    });
+    catalogCache.current = { query: "", suggestions: [] };
+    setCatalogSuggestions([]);
+    setCatalogMessage("Assegna un voto per aggiungere il gioco alla cronologia.");
+    setRating(8);
+    setError("");
+    setGameModalOpen(true);
   }
 
   const sortedRecommendations = [...recommendations].sort((a, b) => b.score - a.score);
@@ -449,7 +515,7 @@ function App() {
       <section className="section recommendations">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">SELEZIONE PERSONALIZZATA / {String(sortedRecommendations.length || 3).padStart(2, "0")} PICKS</p>
+            <p className="eyebrow">SELEZIONE PERSONALIZZATA / {String(sortedRecommendations.length || MAX_RECOMMENDATIONS).padStart(2, "0")} PICKS</p>
             <h2>Prossima run</h2>
           </div>
           <div className="section-actions">
@@ -458,6 +524,7 @@ function App() {
               setError("");
               setTitle("");
               setSelectedCatalogGame(null);
+              catalogCache.current = { query: "", suggestions: [] };
               setCatalogSuggestions([]);
               setCatalogMessage("");
               setGameModalOpen(true);
@@ -503,9 +570,20 @@ function App() {
                         <div className="no-offers">{game.priceError || "Nessuna offerta trovata."} <a href={priceSearchUrl(game)} target="_blank" rel="noreferrer">Cerca online ↗</a></div>
                       )}
                     </div>
-                    <button className={`wishlist-button ${wishlist.includes(game.title) ? "saved" : ""}`} onClick={() => toggleWishlist(game.title)}>
-                      {wishlist.includes(game.title) ? "✓ Nella lista da provare" : "+ Salva per dopo"}
-                    </button>
+                    <div className="recommendation-actions">
+                      <button className={`wishlist-button ${wishlist.includes(game.title) ? "saved" : ""}`} onClick={() => toggleWishlist(game.title)}>
+                        {wishlist.includes(game.title) ? "✓ Nella lista da provare" : "+ Salva per dopo"}
+                      </button>
+                      <button
+                        className="played-button"
+                        onClick={() => addRecommendationToHistory(game)}
+                        disabled={games.some((played) => played.title.toLowerCase() === game.title.toLowerCase())}
+                      >
+                        {games.some((played) => played.title.toLowerCase() === game.title.toLowerCase())
+                          ? "✓ In cronologia"
+                          : "Già giocato"}
+                      </button>
+                    </div>
                   </div>
                   <div className="score">{game.score}<small>%</small></div>
                 </article>
@@ -514,7 +592,7 @@ function App() {
           </div>
         ) : (
           <div className="empty-state">
-            {generating ? "Gemini sta preparando la tua classifica…" : "Aggiungi qualche gioco completato e genera la tua prima classifica."}
+            {generating ? "Gemini sta preparando la tua classifica…" : "Aggiungi qualche gioco completato e genera la tua classifica."}
           </div>
         )}
       </section>
@@ -528,7 +606,7 @@ function App() {
           <div className="game-list">
             {filteredGames.map((game) => (
               <article className="library-game" key={game.id}>
-                <div className="game-initial">{game.title.slice(0, 1)}</div>
+                <GameCover title={game.title} src={game.coverUrl} className="history-cover" />
                 <div className="library-title"><strong>{game.title}</strong><span>{game.genre}</span></div>
                 <span className="library-score">★ {game.rating}/10</span>
                 <button className="remove-button" onClick={() => removeGame(game.id)} aria-label={`Rimuovi ${game.title}`}>×</button>
