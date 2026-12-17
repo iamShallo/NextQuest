@@ -38,9 +38,12 @@ Open [http://localhost:5173](http://localhost:5173). To stop the app, press
 ## Your next pick
 
 1. Choose the platforms you play on.
-2. Add a game you have finished and rate it.
-3. Select **Generate recommendations** to get a ranked shortlist.
-4. Save promising picks for later and check the available PC offers.
+2. Search for a finished game by title. NextQuest checks Steam first and uses
+   Gemini to find likely matches when Steam has no result; review AI matches
+   before adding them.
+3. Rate the game you have finished.
+4. Select **Generate recommendations** to get a ranked shortlist.
+5. Save promising picks for later and check the available PC offers.
 
 Recommendations are grouped into **Super consigliato**, **Consigliato**, and
 **Da valutare** tiers. Covers are looked up through the Steam Store. PC price

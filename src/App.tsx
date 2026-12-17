@@ -5,19 +5,24 @@ import type { Game, PriceOffer, Recommendation } from "./types";
 const platformOptions = ["PC", "PlayStation 5", "Xbox Series X|S", "Nintendo Switch", "Nintendo Switch 2"];
 
 type CatalogGame = {
-  appId: string;
+  appId?: string;
   title: string;
   coverUrl?: string;
   genre?: string;
   year?: number;
+  source: "steam" | "ai";
 };
 
 function isCatalogGame(value: unknown): value is CatalogGame {
   if (!value || typeof value !== "object") return false;
   const game = value as Record<string, unknown>;
-  return typeof game.appId === "string" &&
+  return (game.source === "steam" || game.source === "ai") &&
     typeof game.title === "string" &&
-    (game.coverUrl === undefined || typeof game.coverUrl === "string");
+    (game.source === "steam" ? typeof game.appId === "string" : typeof game.genre === "string") &&
+    (game.appId === undefined || typeof game.appId === "string") &&
+    (game.coverUrl === undefined || typeof game.coverUrl === "string") &&
+    (game.genre === undefined || typeof game.genre === "string") &&
+    (game.year === undefined || typeof game.year === "number");
 }
 
 function isCatalogGameList(value: unknown): value is CatalogGame[] {
@@ -149,7 +154,6 @@ function App() {
   const [catalogSuggestions, setCatalogSuggestions] = useState<CatalogGame[]>([]);
   const [selectedCatalogGame, setSelectedCatalogGame] = useState<CatalogGame | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
-  const [genreLoading, setGenreLoading] = useState(false);
   const [catalogMessage, setCatalogMessage] = useState("");
   const catalogRequestId = useRef(0);
   const [rating, setRating] = useState(8);
@@ -160,7 +164,7 @@ function App() {
 
   useEffect(() => {
     const query = title.trim();
-    if (!gameModalOpen || query.length < 2 || selectedCatalogGame?.title === query) {
+    if (!gameModalOpen || query.length < 3 || selectedCatalogGame?.title === query) {
       setCatalogSuggestions([]);
       setCatalogLoading(false);
       return;
@@ -182,17 +186,21 @@ function App() {
         if (active) {
           setCatalogSuggestions(suggestions);
           setCatalogMessage(suggestions.length
-            ? "Seleziona un gioco per rilevarne il genere."
-            : "Nessun risultato: potrai aggiungerlo con genere Altro.");
+            ? suggestions[0]?.source === "ai"
+              ? "Non trovato su Steam: verifica i titoli suggeriti dall’AI."
+              : "Seleziona un gioco per aggiungerlo alla libreria."
+            : "Nessun risultato attendibile; puoi aggiungerlo manualmente.");
         }
       } catch (requestError) {
         if (!active || (requestError instanceof Error && requestError.name === "AbortError")) return;
         setCatalogSuggestions([]);
-        setCatalogMessage("Catalogo Steam non raggiungibile; se continui, il genere sarà Altro.");
+        setCatalogMessage(requestError instanceof Error
+          ? requestError.message
+          : "La ricerca dei giochi non è disponibile in questo momento.");
       } finally {
         if (active) setCatalogLoading(false);
       }
-    }, 250);
+    }, 450);
 
     return () => {
       active = false;
@@ -238,7 +246,6 @@ function App() {
     setTitle("");
     setSelectedCatalogGame(null);
     setCatalogSuggestions([]);
-    setGenreLoading(false);
     setCatalogMessage("");
     setRating(8);
     setError("");
@@ -248,12 +255,17 @@ function App() {
   async function selectCatalogGame(game: CatalogGame) {
     const requestId = ++catalogRequestId.current;
     setTitle(game.title);
-    setSelectedCatalogGame({ ...game, genre: "Altro" });
     setCatalogSuggestions([]);
-    setGenreLoading(true);
-    setCatalogMessage("Rilevo il genere dal catalogo Steam…");
+    if (game.source === "ai") {
+      setSelectedCatalogGame(game);
+      setCatalogMessage("Titolo trovato con l’aiuto dell’AI.");
+      return;
+    }
+
+    setSelectedCatalogGame({ ...game, genre: "Altro" });
+    setCatalogMessage("Verifico i dettagli del gioco…");
     try {
-      const response = await fetch(`/api/games/${encodeURIComponent(game.appId)}`);
+      const response = await fetch(`/api/games/${encodeURIComponent(game.appId ?? "")}`);
       const result: unknown = await response.json();
       if (!response.ok) {
         const message = (result as { error?: unknown }).error;
@@ -264,12 +276,10 @@ function App() {
       const genre = typeof details.genre === "string" ? details.genre : "Altro";
       const year = typeof details.year === "number" ? details.year : undefined;
       setSelectedCatalogGame({ ...game, genre, ...(year ? { year } : {}) });
-      setCatalogMessage(`Genere rilevato: ${genre}.`);
+      setCatalogMessage("Titolo verificato nel catalogo Steam.");
     } catch {
       if (requestId !== catalogRequestId.current) return;
-      setCatalogMessage("Genere non disponibile; verrà usato Altro.");
-    } finally {
-      if (requestId === catalogRequestId.current) setGenreLoading(false);
+      setCatalogMessage("Dettagli non disponibili; il titolo verrà salvato comunque.");
     }
   }
 
@@ -279,7 +289,6 @@ function App() {
     setSelectedCatalogGame(null);
     setCatalogSuggestions([]);
     setCatalogMessage("");
-    setGenreLoading(false);
   }
 
   function removeGame(id: string) {
@@ -565,14 +574,14 @@ function App() {
                     aria-controls="game-suggestions"
                   />
                   {catalogSuggestions.length > 0 && (
-                    <div className="game-suggestions" id="game-suggestions" role="listbox" aria-label="Giochi trovati su Steam">
+                    <div className="game-suggestions" id="game-suggestions" role="listbox" aria-label="Giochi trovati nei cataloghi">
                       {catalogSuggestions.map((game) => (
-                        <button className="game-suggestion" type="button" role="option" key={game.appId} onClick={() => selectCatalogGame(game)}>
+                        <button className="game-suggestion" type="button" role="option" key={`${game.source}-${game.appId ?? game.title}`} onClick={() => selectCatalogGame(game)}>
                           <span className="suggestion-cover">
                             {game.coverUrl ? <img src={game.coverUrl} alt="" /> : <span>↗</span>}
                           </span>
                           <span className="suggestion-title">{game.title}</span>
-                          <span className="suggestion-source">STEAM</span>
+                          <span className="suggestion-source">{game.source === "ai" ? "AI" : "STEAM"}</span>
                         </button>
                       ))}
                     </div>
@@ -581,10 +590,6 @@ function App() {
                 <span className="catalog-status" aria-live="polite">
                   {catalogLoading ? "Ricerca nel catalogo Steam…" : catalogMessage}
                 </span>
-              </div>
-              <div className="genre-autofill" aria-live="polite">
-                <span>GENERE AUTOMATICO</span>
-                <strong>{genreLoading ? "Rilevamento…" : selectedCatalogGame?.genre ?? "Sarà rilevato dal titolo"}</strong>
               </div>
               <label className="form-field">Voto <span className="rating-value">{rating}/10</span><input type="range" min="1" max="10" value={rating} onChange={(event) => setRating(Number(event.target.value))} /></label>
               {error && <p className="inline-error">{error}</p>}

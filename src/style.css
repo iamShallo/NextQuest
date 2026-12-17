@@ -269,9 +269,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .suggestion-title { overflow: hidden; font-size: 10px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .suggestion-source { color: #73869e; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 7px; letter-spacing: .7px; }
 .catalog-status { min-height: 0; color: #8190a3; font-size: 9px; line-height: 1.4; }
-.genre-autofill { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 15px; padding: 10px 11px; border: 1px solid #28384b; border-radius: 5px; background: #0c131d; }
-.genre-autofill span { color: #8190a3; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 8px; letter-spacing: .7px; }
-.genre-autofill strong { color: #a9d2ff; font-size: 10px; font-weight: 600; text-align: right; }
 .rating-value { margin-left: 5px; color: var(--blue-bright); font-weight: 650; }
 .modal form { margin-top: 17px; }
 .modal-submit { width: 100%; margin-top: 19px; }

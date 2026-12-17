@@ -13,6 +13,15 @@ const platforms = [
   "Nintendo Switch",
   "Nintendo Switch 2",
 ];
+type GameCatalogSuggestion = {
+  appId?: string;
+  title: string;
+  coverUrl?: string;
+  genre?: string;
+  year?: number;
+  source: "steam" | "ai";
+};
+const gameSearchCache = new Map<string, { suggestions: GameCatalogSuggestion[]; expiresAt: number }>();
 let storeNames: Map<string, string> | undefined;
 let storeNamesFetchedAt = 0;
 
@@ -57,13 +66,123 @@ function inferSteamGenre(value: unknown) {
     ?? "Altro";
 }
 
+function interactionText(payload: unknown) {
+  const steps = (payload as {
+    steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
+  }).steps;
+  return steps
+    ?.filter((step) => step.type === "model_output")
+    .flatMap((step) => step.content ?? [])
+    .find((part) => part.type === "text")
+    ?.text;
+}
+
+function cacheGameSearch(query: string, suggestions: GameCatalogSuggestion[]) {
+  if (gameSearchCache.size >= 100 && !gameSearchCache.has(query)) {
+    const oldestQuery = gameSearchCache.keys().next().value;
+    if (oldestQuery !== undefined) gameSearchCache.delete(oldestQuery);
+  }
+  gameSearchCache.set(query, { suggestions, expiresAt: Date.now() + 600_000 });
+}
+
+async function searchAiGameTitles(query: string, apiKey: string): Promise<GameCatalogSuggestion[]> {
+  const prompt = [
+    "Sei un catalogatore di videogiochi. Trova fino a 5 videogiochi reali e già pubblicati il cui titolo corrisponde alla ricerca.",
+    "Non inventare titoli. Non proporre giochi soltanto simili: includi solo corrispondenze che riconosci con alta sicurezza.",
+    "Se non puoi confermare che un titolo esista o non trovi una corrispondenza affidabile, omettilo.",
+    "Rispondi con titoli ufficiali, genere breve in italiano, anno di uscita originale e un confidence da 0 a 1.",
+    `Ricerca: ${JSON.stringify(query)}`,
+  ].join("\n");
+  const aiResponse = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: JSON.stringify({
+      model: "gemini-4-hydrogen",
+      input: prompt,
+      store: false,
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: {
+          type: "object",
+          properties: {
+            games: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  title: { type: "string" },
+                  genre: { type: "string" },
+                  year: { type: "integer" },
+                  confidence: { type: "number" },
+                },
+                required: ["title", "genre", "year", "confidence"],
+              },
+            },
+          },
+          required: ["games"],
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  if (!aiResponse.ok) throw new Error("Gemini non è riuscito a cercare giochi.");
+
+  const text = interactionText(await aiResponse.json());
+  if (!text) throw new Error("Gemini ha restituito una risposta vuota.");
+  const payload: unknown = JSON.parse(text);
+  const games = (payload as { games?: unknown }).games;
+  if (!Array.isArray(games)) throw new Error("Risposta Gemini non valida.");
+
+  const seenTitles = new Set<string>();
+  return games.flatMap((value: unknown) => {
+    if (!value || typeof value !== "object") return [];
+    const game = value as Record<string, unknown>;
+    if (
+      typeof game.title !== "string" ||
+      game.title.trim().length === 0 ||
+      game.title.length > 100 ||
+      typeof game.genre !== "string" ||
+      game.genre.length > 50 ||
+      typeof game.year !== "number" ||
+      game.year < 1970 ||
+      game.year > new Date().getFullYear() + 2 ||
+      typeof game.confidence !== "number" ||
+      game.confidence < 0.8
+    ) return [];
+
+    const titleKey = normalizeTitle(game.title) || game.title.trim().toLocaleLowerCase();
+    if (seenTitles.has(titleKey)) return [];
+    seenTitles.add(titleKey);
+    return [{
+      title: game.title.trim(),
+      genre: game.genre.trim() || "Altro",
+      year: game.year,
+      source: "ai" as const,
+    }];
+  }).slice(0, 5);
+}
+
 app.get("/api/games/search", async (request, response) => {
   const query = request.query.q;
-  if (typeof query !== "string" || query.trim().length < 2 || query.length > 100) {
-    response.status(400).json({ error: "Inserisci almeno due caratteri per cercare un gioco." });
+  if (typeof query !== "string" || query.trim().length < 3 || query.length > 100) {
+    response.status(400).json({ error: "Inserisci almeno tre caratteri per cercare un gioco." });
     return;
   }
 
+  const normalizedQuery = normalizeTitle(query) || query.trim().toLocaleLowerCase();
+  const cached = gameSearchCache.get(normalizedQuery);
+  if (cached && cached.expiresAt > Date.now()) {
+    response.json({ suggestions: cached.suggestions });
+    return;
+  }
+  if (cached) gameSearchCache.delete(normalizedQuery);
+
+  let steamSuggestions: GameCatalogSuggestion[] = [];
+  let steamUnavailable = false;
   try {
     const searchUrl = new URL("https://store.steampowered.com/api/storesearch/");
     searchUrl.search = new URLSearchParams({ term: query.trim(), l: "italian", cc: "IT" }).toString();
@@ -72,7 +191,7 @@ app.get("/api/games/search", async (request, response) => {
 
     const payload: unknown = await searchResponse.json();
     const items = (payload as { items?: unknown }).items;
-    const suggestions = Array.isArray(items)
+    steamSuggestions = Array.isArray(items)
       ? items.flatMap((value: unknown) => {
         if (!value || typeof value !== "object") return [];
         const item = value as Record<string, unknown>;
@@ -85,13 +204,37 @@ app.get("/api/games/search", async (request, response) => {
         return [{
           appId: String(item.id),
           title: item.name,
+          source: "steam" as const,
           ...(coverUrl ? { coverUrl } : {}),
         }];
       }).slice(0, 7)
       : [];
+  } catch {
+    steamUnavailable = true;
+  }
+
+  if (steamSuggestions.length > 0) {
+    cacheGameSearch(normalizedQuery, steamSuggestions);
+    response.json({ suggestions: steamSuggestions });
+    return;
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    if (steamUnavailable) {
+      response.status(503).json({ error: "Steam non è raggiungibile e la ricerca AI richiede GEMINI_API_KEY nel file .env." });
+      return;
+    }
+    response.json({ suggestions: [] });
+    return;
+  }
+
+  try {
+    const suggestions = await searchAiGameTitles(query.trim(), apiKey);
+    cacheGameSearch(normalizedQuery, suggestions);
     response.json({ suggestions });
   } catch {
-    response.status(502).json({ error: "Non riesco a cercare nel catalogo Steam in questo momento." });
+    response.status(502).json({ error: "Steam non ha trovato il gioco e Gemini non è riuscito a cercarlo. Riprova tra poco." });
   }
 });
 
@@ -394,13 +537,7 @@ app.post("/api/recommendations", async (request, response) => {
     }
 
     const payload: unknown = await geminiResponse.json();
-    const text = (payload as {
-      steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
-    }).steps
-      ?.filter((step) => step.type === "model_output")
-      .flatMap((step) => step.content ?? [])
-      .find((part) => part.type === "text")
-      ?.text;
+    const text = interactionText(payload);
     if (!text) {
       response.status(502).json({ error: "Gemini ha restituito una risposta vuota. Riprova." });
       return;
