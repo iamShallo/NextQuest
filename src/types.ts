@@ -1,4 +1,4 @@
-export const MIN_RECOMMENDATIONS = 10;
+export const RECOMMENDATION_BATCH_SIZE = 5;
 export const MAX_RECOMMENDATIONS = 15;
 
 export type Game = {

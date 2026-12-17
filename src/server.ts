@@ -1,7 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import { resolve } from "node:path";
-import { MAX_RECOMMENDATIONS, MIN_RECOMMENDATIONS } from "./types";
+import { MAX_RECOMMENDATIONS, RECOMMENDATION_BATCH_SIZE } from "./types";
 import type { Game, Recommendation } from "./types";
 
 const app = express();
@@ -69,14 +69,30 @@ function inferSteamGenre(value: unknown) {
 }
 
 function interactionText(payload: unknown) {
-  const steps = (payload as {
-    steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
-  }).steps;
-  return steps
-    ?.filter((step) => step.type === "model_output")
-    .flatMap((step) => step.content ?? [])
-    .find((part) => part.type === "text")
-    ?.text;
+  if (!payload || typeof payload !== "object") return undefined;
+  const steps = (payload as { steps?: unknown }).steps;
+  if (!Array.isArray(steps)) return undefined;
+
+  for (const step of steps) {
+    if (
+      !step ||
+      typeof step !== "object" ||
+      !("type" in step) ||
+      step.type !== "model_output" ||
+      !("content" in step) ||
+      !Array.isArray(step.content)
+    ) continue;
+
+    const text = step.content.find((part: unknown) =>
+      part !== null &&
+      typeof part === "object" &&
+      "type" in part &&
+      part.type === "text" &&
+      "text" in part &&
+      typeof part.text === "string"
+    );
+    if (text && "text" in text && typeof text.text === "string") return text.text;
+  }
 }
 
 function geminiRequestError(status: number) {
@@ -467,6 +483,12 @@ function isPlatformList(value: unknown): value is string[] {
     value.every((platform: unknown) => typeof platform === "string" && platforms.includes(platform));
 }
 
+function isExcludedTitleList(value: unknown): value is string[] {
+  return Array.isArray(value) &&
+    value.length <= MAX_RECOMMENDATIONS &&
+    value.every((title: unknown) => typeof title === "string" && title.trim().length > 0 && title.length <= 100);
+}
+
 function isRecommendation(value: unknown, selectedPlatforms: string[]): value is Recommendation {
   if (!value || typeof value !== "object") return false;
   const item = value as Record<string, unknown>;
@@ -480,11 +502,20 @@ function isRecommendation(value: unknown, selectedPlatforms: string[]): value is
     typeof item.score === "number" && item.score >= 0 && item.score <= 100;
 }
 
-function isRecommendationList(value: unknown, selectedPlatforms: string[]): value is Recommendation[] {
-  return Array.isArray(value) &&
-    value.length >= MIN_RECOMMENDATIONS &&
-    value.length <= MAX_RECOMMENDATIONS &&
-    value.every((item: unknown) => isRecommendation(item, selectedPlatforms));
+function isRecommendationList(
+  value: unknown,
+  selectedPlatforms: string[],
+  excludedTitles: string[],
+): value is Recommendation[] {
+  if (!Array.isArray(value) || value.length !== RECOMMENDATION_BATCH_SIZE) return false;
+  const seenTitles = new Set(excludedTitles.map(normalizeTitle));
+  for (const item of value) {
+    if (!isRecommendation(item, selectedPlatforms)) return false;
+    const normalizedTitle = normalizeTitle(item.title);
+    if (!normalizedTitle || seenTitles.has(normalizedTitle)) return false;
+    seenTitles.add(normalizedTitle);
+  }
+  return true;
 }
 
 app.use(express.json({ limit: "32kb" }));
@@ -498,6 +529,7 @@ app.post("/api/recommendations", async (request, response) => {
 
   const games: unknown = request.body?.games;
   const selectedPlatforms: unknown = request.body?.platforms;
+  const requestedExcludedTitles: unknown = request.body?.excludeTitles ?? [];
   if (!isGameList(games)) {
     response.status(400).json({ error: "Aggiungi almeno un gioco valido alla libreria prima di chiedere consigli." });
     return;
@@ -508,17 +540,25 @@ app.post("/api/recommendations", async (request, response) => {
     return;
   }
 
+  if (!isExcludedTitleList(requestedExcludedTitles)) {
+    response.status(400).json({ error: "La lista dei titoli già consigliati non è valida." });
+    return;
+  }
+
+  const excludedTitles = [...games.map((game) => game.title), ...requestedExcludedTitles];
   const prompt = [
     "Sei NextQuest, un esperto di videogiochi che crea consigli personalizzati.",
     "Usa i titoli, generi e voti per inferire i gusti del giocatore.",
-    `Consiglia da ${MIN_RECOMMENDATIONS} a ${MAX_RECOMMENDATIONS} videogiochi non presenti nella libreria, giocabili su almeno una delle piattaforme selezionate: ${selectedPlatforms.join(", ")}. Cerca di arrivare a ${MAX_RECOMMENDATIONS} mantenendo alta la pertinenza.`,
+    `Consiglia esattamente ${RECOMMENDATION_BATCH_SIZE} videogiochi non presenti nella libreria e non compresi tra i titoli già consigliati, giocabili su almeno una delle piattaforme selezionate: ${selectedPlatforms.join(", ")}.`,
+    `Non ripetere questi titoli: ${JSON.stringify(excludedTitles)}`,
     "Non inventare disponibilità sulle piattaforme. Nel campo platforms inserisci solo piattaforme selezionate su cui il gioco è effettivamente disponibile; se non sei sicuro, non includerla. Rispondi in italiano con descrizioni brevi e motivazioni specifiche basate sui giochi e sui voti.",
     "Per score usa un intero da 70 a 99 che esprima quanto il gioco è adatto al profilo.",
     `Libreria completata: ${JSON.stringify(games.map(({ title, genre, rating }) => ({ title, genre, rating })))}`,
   ].join("\n");
 
+  let geminiResponse: Response;
   try {
-    const geminiResponse = await fetch(
+    geminiResponse = await fetch(
       "https://generativelanguage.googleapis.com/v1beta/interactions",
       {
         method: "POST",
@@ -559,30 +599,48 @@ app.post("/api/recommendations", async (request, response) => {
         signal: AbortSignal.timeout(45_000),
       },
     );
-
-    if (!geminiResponse.ok) {
-      response.status(502).json({ error: geminiRequestError(geminiResponse.status) });
-      return;
-    }
-
-    const payload: unknown = await geminiResponse.json();
-    const text = interactionText(payload);
-    if (!text) {
-      response.status(502).json({ error: "Gemini ha restituito una risposta vuota. Riprova." });
-      return;
-    }
-
-    const parsed: unknown = JSON.parse(text);
-    const recommendations = (parsed as { recommendations?: unknown }).recommendations;
-    if (!isRecommendationList(recommendations, selectedPlatforms)) {
-      response.status(502).json({ error: "Gemini ha restituito consigli in un formato non valido. Riprova." });
-      return;
-    }
-
-    response.json({ recommendations });
-  } catch {
-    response.status(502).json({ error: "Non è stato possibile contattare Gemini. Controlla la connessione e riprova." });
+  } catch (error) {
+    const message = error instanceof Error && error.name === "TimeoutError"
+      ? "Gemini non ha risposto entro 45 secondi. Riprova."
+      : "La connessione al servizio Gemini non è riuscita. Verifica rete, proxy o certificati del server e riprova.";
+    response.status(502).json({ error: message });
+    return;
   }
+
+  if (!geminiResponse.ok) {
+    response.status(502).json({ error: geminiRequestError(geminiResponse.status) });
+    return;
+  }
+
+  let payload: unknown;
+  try {
+    payload = await geminiResponse.json();
+  } catch {
+    response.status(502).json({ error: "Gemini ha restituito una risposta non leggibile. Riprova." });
+    return;
+  }
+
+  const text = interactionText(payload);
+  if (!text) {
+    response.status(502).json({ error: "Gemini ha restituito una risposta vuota o in un formato inatteso. Riprova." });
+    return;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    response.status(502).json({ error: "Gemini ha restituito un testo in formato non valido. Riprova." });
+    return;
+  }
+
+  const recommendations = (parsed as { recommendations?: unknown }).recommendations;
+  if (!isRecommendationList(recommendations, selectedPlatforms, excludedTitles)) {
+    response.status(502).json({ error: "Gemini ha restituito consigli in un formato non valido. Riprova." });
+    return;
+  }
+
+  response.json({ recommendations });
 });
 
 app.use(express.static(resolve(process.cwd(), "dist")));

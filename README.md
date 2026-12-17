@@ -43,8 +43,10 @@ Open [http://localhost:5173](http://localhost:5173). To stop the app, press
    before adding them. Steam cover thumbnails are saved with the game when
    available.
 3. Rate the game you have finished.
-4. Select **Generate recommendations** to get a ranked list of 10 to 15 games.
-5. Save promising picks for later and check the available PC offers.
+4. Select **Generate 5 recommendations** to get the first ranked batch.
+5. Select **Recommend 5 more** below the list to add another batch, up to 15
+   recommendations total.
+6. Save promising picks for later and check the available PC offers.
 
 Recommendations are grouped into **Super consigliato**, **Consigliato**, and
 **Da valutare** tiers. Covers are looked up through the Steam Store. PC price
@@ -54,8 +56,10 @@ online search link.
 
 ## Your data and privacy
 
-Your library, ratings, platform choices, saved games, and recommendations are
-stored in your browser on this device. They are not synced to other devices.
+Your library, ratings, platform choices, saved games, and recommendation
+ranking are stored in your browser on this device. New batches are appended to
+the saved ranking, which remains available when you reopen the site. Data is
+not synced to other devices.
 The Gemini key stays on the local server rather than in browser code.
 
 The app needs its Node server for Gemini and store lookups, so GitHub Pages by

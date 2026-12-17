@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { MAX_RECOMMENDATIONS, MIN_RECOMMENDATIONS } from "./types";
+import { MAX_RECOMMENDATIONS, RECOMMENDATION_BATCH_SIZE } from "./types";
 import type { Game, PriceOffer, Recommendation } from "./types";
 
 const platformOptions = ["PC", "PlayStation 5", "Xbox Series X|S", "Nintendo Switch", "Nintendo Switch 2"];
@@ -17,6 +17,8 @@ type CatalogGame = {
   year?: number;
   source: "steam" | "ai";
 };
+
+type HistoryOrder = "added" | "name" | "rating";
 
 function isCatalogGame(value: unknown): value is CatalogGame {
   if (!value || typeof value !== "object") return false;
@@ -105,7 +107,7 @@ function isRecommendationList(value: unknown): value is Recommendation[] {
 
 function readRecommendations() {
   const saved = readLocal("nextquest-recommendations", [], isRecommendationList);
-  if (saved.length < MIN_RECOMMENDATIONS || saved.length > MAX_RECOMMENDATIONS) return [];
+  if (saved.length < RECOMMENDATION_BATCH_SIZE || saved.length > MAX_RECOMMENDATIONS) return [];
   return saved
     .map((game) => ({ ...game, platforms: game.platforms.filter((platform) => platformOptions.includes(platform)) }))
     .filter((game) => game.platforms.length > 0);
@@ -158,6 +160,7 @@ function App() {
   const [platformModalOpen, setPlatformModalOpen] = useState(() => readPlatforms().length === 0);
   const [gameModalOpen, setGameModalOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [historyOrder, setHistoryOrder] = useState<HistoryOrder>("added");
   const [title, setTitle] = useState("");
   const [catalogSuggestions, setCatalogSuggestions] = useState<CatalogGame[]>([]);
   const [selectedCatalogGame, setSelectedCatalogGame] = useState<CatalogGame | null>(null);
@@ -386,6 +389,35 @@ function App() {
     return results;
   }
 
+  async function requestRecommendationBatch(excludedTitles: string[]) {
+    const response = await fetch("/api/recommendations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ games, platforms, excludeTitles: excludedTitles }),
+    });
+    const result: unknown = await response.json();
+    if (!response.ok) {
+      const message = (result as { error?: unknown }).error;
+      throw new Error(typeof message === "string" ? message : "Non è stato possibile generare i consigli.");
+    }
+
+    const items = (result as { recommendations?: unknown }).recommendations;
+    if (!isRecommendationList(items) || items.length !== RECOMMENDATION_BATCH_SIZE) {
+      throw new Error(`L'AI deve restituire esattamente ${RECOMMENDATION_BATCH_SIZE} nuovi consigli. Riprova.`);
+    }
+
+    const seenTitles = new Set([...games.map((game) => game.title), ...excludedTitles].map(normalizeSearch));
+    for (const item of items) {
+      const normalizedTitle = normalizeSearch(item.title);
+      if (!normalizedTitle || seenTitles.has(normalizedTitle)) {
+        throw new Error("L'AI ha ripetuto un gioco già presente nella classifica. Riprova.");
+      }
+      seenTitles.add(normalizedTitle);
+    }
+
+    return [...items].sort((a, b) => b.score - a.score);
+  }
+
   async function generateRecommendations() {
     if (games.length === 0) {
       setError("Aggiungi almeno un gioco completato per ricevere consigli.");
@@ -400,25 +432,7 @@ function App() {
     setGenerating(true);
     setError("");
     try {
-      const response = await fetch("/api/recommendations", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ games, platforms }),
-      });
-      const result: unknown = await response.json();
-      if (!response.ok) {
-        const message = (result as { error?: unknown }).error;
-        throw new Error(typeof message === "string" ? message : "Non è stato possibile generare i consigli.");
-      }
-      const items = (result as { recommendations?: unknown }).recommendations;
-      if (
-        !isRecommendationList(items) ||
-        items.length < MIN_RECOMMENDATIONS ||
-        items.length > MAX_RECOMMENDATIONS
-      ) {
-        throw new Error(`Gemini deve restituire da ${MIN_RECOMMENDATIONS} a ${MAX_RECOMMENDATIONS} consigli. Riprova.`);
-      }
-      const sorted = [...items].sort((a, b) => b.score - a.score);
+      const sorted = await requestRecommendationBatch([]);
       setRecommendations(sorted);
       persist("nextquest-recommendations", sorted);
       setRefreshingPrices(true);
@@ -426,6 +440,31 @@ function App() {
       const withPrices = sorted.map((game, index) => ({ ...game, ...priceResults[index] }));
       setRecommendations(withPrices);
       persist("nextquest-recommendations", withPrices);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Errore inatteso durante la richiesta.");
+    } finally {
+      setRefreshingPrices(false);
+      setGenerating(false);
+    }
+  }
+
+  async function generateMoreRecommendations() {
+    if (generating || refreshingPrices || recommendations.length + RECOMMENDATION_BATCH_SIZE > MAX_RECOMMENDATIONS) return;
+
+    setGenerating(true);
+    setError("");
+    try {
+      const additions = await requestRecommendationBatch(recommendations.map((game) => game.title));
+      const combined = [...recommendations, ...additions];
+      setRecommendations(combined);
+      persist("nextquest-recommendations", combined);
+
+      setRefreshingPrices(true);
+      const priceResults = await getPriceResults(additions);
+      const additionsWithPrices = additions.map((game, index) => ({ ...game, ...priceResults[index] }));
+      const updated = [...recommendations, ...additionsWithPrices];
+      setRecommendations(updated);
+      persist("nextquest-recommendations", updated);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Errore inatteso durante la richiesta.");
     } finally {
@@ -471,10 +510,16 @@ function App() {
     setGameModalOpen(true);
   }
 
-  const sortedRecommendations = [...recommendations].sort((a, b) => b.score - a.score);
+  const sortedRecommendations = [...recommendations];
   const filteredGames = games.filter((game) =>
     `${game.title} ${game.genre}`.toLowerCase().includes(search.toLowerCase()),
   );
+  const orderedGames = [...filteredGames];
+  if (historyOrder === "name") {
+    orderedGames.sort((a, b) => a.title.localeCompare(b.title, "it", { sensitivity: "base" }));
+  } else if (historyOrder === "rating") {
+    orderedGames.sort((a, b) => b.rating - a.rating);
+  }
   const average = games.length ? (games.reduce((sum, game) => sum + game.rating, 0) / games.length).toFixed(1) : "—";
 
   return (
@@ -515,7 +560,9 @@ function App() {
       <section className="section recommendations">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">SELEZIONE PERSONALIZZATA / {String(sortedRecommendations.length || MAX_RECOMMENDATIONS).padStart(2, "0")} PICKS</p>
+            <p className="eyebrow">
+              SELEZIONE PERSONALIZZATA / {String(sortedRecommendations.length || RECOMMENDATION_BATCH_SIZE).padStart(2, "0")} DI {MAX_RECOMMENDATIONS} PICKS
+            </p>
             <h2>Prossima run</h2>
           </div>
           <div className="section-actions">
@@ -530,7 +577,7 @@ function App() {
               setGameModalOpen(true);
             }}>+ Aggiungi gioco</button>
             <button className="primary-button" onClick={generateRecommendations} disabled={generating || refreshingPrices}>
-              {generating ? "Cerco i tuoi giochi..." : "Genera consigli"}
+              {generating ? <><span className="loading-spinner" aria-hidden="true" />AI sta preparando…</> : recommendations.length ? "Nuova classifica" : `Genera ${RECOMMENDATION_BATCH_SIZE} consigli`}
             </button>
             {recommendations.length > 0 && <button className="quiet-button" onClick={refreshPrices} disabled={refreshingPrices}>Aggiorna prezzi</button>}
           </div>
@@ -591,8 +638,26 @@ function App() {
             })}
           </div>
         ) : (
-          <div className="empty-state">
-            {generating ? "Gemini sta preparando la tua classifica…" : "Aggiungi qualche gioco completato e genera la tua classifica."}
+          <div
+            className={`empty-state${generating ? " loading-state" : ""}`}
+            role={generating ? "status" : undefined}
+            aria-live={generating ? "polite" : undefined}
+          >
+            {generating && <span className="loading-spinner" aria-hidden="true" />}
+            {generating ? "AI sta preparando la tua classifica…" : "Aggiungi qualche gioco completato e genera la tua classifica."}
+          </div>
+        )}
+        {sortedRecommendations.length > 0 && sortedRecommendations.length + RECOMMENDATION_BATCH_SIZE <= MAX_RECOMMENDATIONS && (
+          <div className="more-recommendations">
+            <button
+              className="primary-button"
+              onClick={generateMoreRecommendations}
+              disabled={generating || refreshingPrices}
+            >
+              {generating
+                ? <><span className="loading-spinner" aria-hidden="true" />AI sta cercando altri {RECOMMENDATION_BATCH_SIZE}…</>
+                : `Consiglia altri ${RECOMMENDATION_BATCH_SIZE}`}
+            </button>
           </div>
         )}
       </section>
@@ -600,11 +665,26 @@ function App() {
       <section className="section library">
         <div className="section-heading">
           <div>          <p className="eyebrow">PLAYER FILE / LIBRARY</p><h2>La tua cronologia</h2></div>
-          <label className="search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cerca" aria-label="Cerca nei tuoi giochi" /></label>
+          <div className="library-controls">
+            <label className="search"><span>⌕</span><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Cerca" aria-label="Cerca nei tuoi giochi" /></label>
+            <select
+              className="history-sort"
+              aria-label="Ordina cronologia"
+              value={historyOrder}
+              onChange={(event) => {
+                const order = event.currentTarget.value;
+                if (order === "added" || order === "name" || order === "rating") setHistoryOrder(order);
+              }}
+            >
+              <option value="added">Ordine di aggiunta</option>
+              <option value="name">Nome A–Z</option>
+              <option value="rating">Valutazione più alta</option>
+            </select>
+          </div>
         </div>
-        {filteredGames.length ? (
-          <div className="game-list">
-            {filteredGames.map((game) => (
+        {orderedGames.length ? (
+          <div className="game-list" role="region" aria-label="Cronologia giochi" tabIndex={0}>
+            {orderedGames.map((game) => (
               <article className="library-game" key={game.id}>
                 <GameCover title={game.title} src={game.coverUrl} className="history-cover" />
                 <div className="library-title"><strong>{game.title}</strong><span>{game.genre}</span></div>
